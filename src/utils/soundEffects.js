@@ -71,6 +71,12 @@ export function playArcaneSound(type = 'success', enabled = true) {
         playTone(ctx, 783.99, 0, 0.16, 0.04, 'sine'); // G5
         playTone(ctx, 987.77, 0.08, 0.3, 0.045, 'sine'); // B5
         break;
+      case 'checkin':
+        // Warm bright kiosk welcome chime
+        playTone(ctx, 587.33, 0, 0.14, 0.05, 'sine'); // D5
+        playTone(ctx, 880.0, 0.08, 0.2, 0.055, 'triangle'); // A5
+        playTone(ctx, 1174.66, 0.17, 0.34, 0.05, 'sine'); // D6
+        break;
       case 'error':
         // Soft muted low wood tone
         playTone(ctx, 220, 0, 0.18, 0.04, 'triangle');

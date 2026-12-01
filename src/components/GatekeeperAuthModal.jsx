@@ -8,7 +8,8 @@ import {
   ArrowRight,
   Sparkles,
   AlertCircle,
-  Hash
+  Hash,
+  Phone
 } from 'lucide-react';
 import { PRESET_USERS } from './RoleSwitcherBar';
 import ThemeToggle from './ThemeToggle';
@@ -19,6 +20,7 @@ import {
   SMK_JURUSAN_OPTIONS,
   normalizeNisn
 } from '../utils/libraryUtils';
+import { normalizeWhatsAppPhone } from '../services/whatsappService';
 
 export default function GatekeeperAuthModal({
   isOpen,
@@ -43,6 +45,7 @@ export default function GatekeeperAuthModal({
     name: '',
     role: 'siswa',
     nisn: '',
+    phone: '',
     jenjang: 'SMK',
     kelas: '10',
     jurusan: 'TKJ'
@@ -146,6 +149,7 @@ export default function GatekeeperAuthModal({
         password: cleanPass,
         nama: cleanName,
         nisn: cleanNisn,
+        phone: normalizeWhatsAppPhone(regForm.phone),
         jenjang: regForm.jenjang,
         kelas: regForm.kelas,
         jurusan: jurusanFinal
@@ -220,11 +224,10 @@ export default function GatekeeperAuthModal({
               setActiveTab('login');
               setErrorMsg('');
             }}
-            className={`py-2 rounded-lg font-bold transition-all flex items-center justify-center gap-1.5 ${
-              activeTab === 'login'
-                ? 'bg-[#D4AF37] text-[#12100E] shadow-md'
-                : 'text-[#A89F91] hover:text-[#F4E8C1]'
-            }`}
+            className={`py-2 rounded-lg font-bold transition-all flex items-center justify-center gap-1.5 ${activeTab === 'login'
+              ? 'bg-[#D4AF37] text-[#12100E] shadow-md'
+              : 'text-[#A89F91] hover:text-[#F4E8C1]'
+              }`}
           >
             <User className="w-3.5 h-3.5" />
             <span>Masuk</span>
@@ -235,11 +238,10 @@ export default function GatekeeperAuthModal({
               setActiveTab('register');
               setErrorMsg('');
             }}
-            className={`py-2 rounded-lg font-bold transition-all flex items-center justify-center gap-1.5 ${
-              activeTab === 'register'
-                ? 'bg-[#D4AF37] text-[#12100E] shadow-md'
-                : 'text-[#A89F91] hover:text-[#F4E8C1]'
-            }`}
+            className={`py-2 rounded-lg font-bold transition-all flex items-center justify-center gap-1.5 ${activeTab === 'register'
+              ? 'bg-[#D4AF37] text-[#12100E] shadow-md'
+              : 'text-[#A89F91] hover:text-[#F4E8C1]'
+              }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
             <span>Daftar Akun</span>
@@ -250,355 +252,372 @@ export default function GatekeeperAuthModal({
               setActiveTab('quick');
               setErrorMsg('');
             }}
-            className={`py-2 rounded-lg font-bold transition-all flex items-center justify-center gap-1.5 ${
-              activeTab === 'quick'
-                ? 'bg-[#D4AF37] text-[#12100E] shadow-md'
-                : 'text-[#A89F91] hover:text-[#F4E8C1]'
-            }`}
+            className={`py-2 rounded-lg font-bold transition-all flex items-center justify-center gap-1.5 ${activeTab === 'quick'
+              ? 'bg-[#D4AF37] text-[#12100E] shadow-md'
+              : 'text-[#A89F91] hover:text-[#F4E8C1]'
+              }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Akun Demo</span>
           </button>
         </div>
 
-      {/* TAB 1: USERNAME & PASSWORD LOGIN */}
-      {activeTab === 'login' && (
-        <form onSubmit={handleUsernameLogin} className="space-y-4">
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-cinzel text-[#D4AF37] mb-1">
-              Username Pengguna:
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                required
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Masukkan username (contoh: admin / hendra / arya / nadia.tkj)"
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
-              />
-            </div>
-            <p className="text-[10px] text-[#A89F91] mt-1">
-              Petunjuk: Ketik username <strong>admin</strong>, <strong>hendra</strong> (Guru), <strong>arya</strong> (Siswa), atau NISN.
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-xs font-cinzel text-[#D4AF37] mb-1">
-              Password / Kata Sandi:
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full py-2.5 rounded-xl font-cinzel font-bold text-xs bg-[#D4AF37] text-[#12100E] hover:bg-amber-400 transition-all flex items-center justify-center gap-2 shadow-lg"
-          >
-            {isLoading ? (
-              <span>Memverifikasi Username...</span>
-            ) : (
-              <>
-                <KeyRound className="w-4 h-4" />
-                <span>Masuk dengan Username</span>
-              </>
+        {/* TAB 1: USERNAME & PASSWORD LOGIN */}
+        {activeTab === 'login' && (
+          <form onSubmit={handleUsernameLogin} className="space-y-4">
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{errorMsg}</span>
+              </div>
             )}
-          </button>
-        </form>
-      )}
 
-      {/* TAB 2: REGISTER NEW ACCOUNT (USERNAME & PASSWORD ONLY) */}
-      {activeTab === 'register' && (
-        <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                Username Baru:
+              <label className="block text-xs font-cinzel text-[#D4AF37] mb-1">
+                Username atau NISN:
               </label>
               <div className="relative">
-                <User className="w-3.5 h-3.5 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
+                <User className="w-4 h-4 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   required
-                  value={regForm.username}
-                  onChange={(e) =>
-                    setRegForm({ ...regForm, username: e.target.value })
-                  }
-                  placeholder="contoh: budi.tkj10"
-                  className="w-full pl-8 pr-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Masukkan username atau NISN (contoh: 0081234567 / arya / admin)"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
+              <p className="text-[10px] text-[#A89F91] mt-1">
+                Petunjuk: Ketik username <strong>admin</strong>, <strong>hendra</strong> (Guru), <strong>arya</strong> (Siswa), atau NISN.
+              </p>
             </div>
 
             <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                Password:
+              <label className="block text-xs font-cinzel text-[#D4AF37] mb-1">
+                Password / Kata Sandi:
               </label>
               <div className="relative">
-                <Lock className="w-3.5 h-3.5 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
+                <Lock className="w-4 h-4 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="password"
                   required
-                  value={regForm.password}
-                  onChange={(e) =>
-                    setRegForm({ ...regForm, password: e.target.value })
-                  }
-                  placeholder="Minimal 4 karakter"
-                  className="w-full pl-8 pr-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                Nama Lengkap:
-              </label>
-              <input
-                type="text"
-                required
-                value={regForm.name}
-                onChange={(e) =>
-                  setRegForm({ ...regForm, name: e.target.value })
-                }
-                placeholder="Nama Lengkap Siswa / Guru"
-                className="w-full px-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
-              />
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-2.5 rounded-xl font-cinzel font-bold text-xs bg-[#D4AF37] text-[#12100E] hover:bg-amber-400 transition-all flex items-center justify-center gap-2 shadow-lg"
+            >
+              {isLoading ? (
+                <span>Memverifikasi Username...</span>
+              ) : (
+                <>
+                  <KeyRound className="w-4 h-4" />
+                  <span>Masuk dengan Username</span>
+                </>
+              )}
+            </button>
+          </form>
+        )}
+
+        {/* TAB 2: REGISTER NEW ACCOUNT (USERNAME & PASSWORD ONLY) */}
+        {activeTab === 'register' && (
+          <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  Username Baru:
+                </label>
+                <div className="relative">
+                  <User className="w-3.5 h-3.5 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={regForm.username}
+                    onChange={(e) =>
+                      setRegForm({ ...regForm, username: e.target.value })
+                    }
+                    placeholder="contoh: budi.tkj10"
+                    className="w-full pl-8 pr-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  Password:
+                </label>
+                <div className="relative">
+                  <Lock className="w-3.5 h-3.5 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    value={regForm.password}
+                    onChange={(e) =>
+                      setRegForm({ ...regForm, password: e.target.value })
+                    }
+                    placeholder="Minimal 4 karakter"
+                    className="w-full pl-8 pr-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                NISN (Teks 10 Digit):
-              </label>
-              <div className="relative">
-                <Hash className="w-3.5 h-3.5 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  Nama Lengkap:
+                </label>
                 <input
                   type="text"
-                  inputMode="numeric"
-                  required={regForm.role === 'siswa'}
-                  value={regForm.nisn}
+                  required
+                  value={regForm.name}
                   onChange={(e) =>
-                    setRegForm({ ...regForm, nisn: e.target.value })
+                    setRegForm({ ...regForm, name: e.target.value })
                   }
-                  placeholder="Contoh: 0081234567"
-                  className="w-full pl-8 pr-3 py-2 rounded-xl text-xs font-mono bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                  placeholder="Nama Lengkap Siswa / Guru"
+                  className="w-full px-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                Jenjang:
-              </label>
-              <select
-                value={regForm.jenjang}
-                onChange={(e) => {
-                  const nextJenjang = e.target.value;
-                  const nextKelas = (KELAS_BY_JENJANG[nextJenjang] || ['10'])[0];
-                  setRegForm({
-                    ...regForm,
-                    jenjang: nextJenjang,
-                    kelas: nextKelas,
-                    jurusan: nextJenjang === 'SMK' ? 'TKJ' : 'Semua Jurusan'
-                  });
-                }}
-                className="w-full px-2.5 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
-              >
-                <option value="SMP">SMP</option>
-                <option value="SMA">SMA</option>
-                <option value="SMK">SMK</option>
-              </select>
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  NISN (Teks 10 Digit):
+                </label>
+                <div className="relative">
+                  <Hash className="w-3.5 h-3.5 text-[#A89F91] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required={regForm.role === 'siswa'}
+                    value={regForm.nisn}
+                    onChange={(e) =>
+                      setRegForm({ ...regForm, nisn: e.target.value })
+                    }
+                    placeholder="Contoh: 0081234567"
+                    className="w-full pl-8 pr-3 py-2 rounded-xl text-xs font-mono bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                Kelas:
-              </label>
-              <select
-                value={regForm.kelas}
-                onChange={(e) =>
-                  setRegForm({ ...regForm, kelas: e.target.value })
-                }
-                className="w-full px-2.5 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
-              >
-                {availableKelasOptions.map((kls) => (
-                  <option key={kls} value={kls}>
-                    Kelas {kls}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  Jenjang:
+                </label>
+                <select
+                  value={regForm.jenjang}
+                  onChange={(e) => {
+                    const nextJenjang = e.target.value;
+                    const nextKelas = (KELAS_BY_JENJANG[nextJenjang] || ['10'])[0];
+                    setRegForm({
+                      ...regForm,
+                      jenjang: nextJenjang,
+                      kelas: nextKelas,
+                      jurusan: nextJenjang === 'SMK' ? 'TKJ' : 'Semua Jurusan'
+                    });
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                >
+                  <option value="SMP">SMP</option>
+                  <option value="SMA">SMA</option>
+                  <option value="SMK">SMK</option>
+                </select>
+              </div>
 
-            <div>
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                Jurusan:
-              </label>
-              <select
-                value={regForm.jenjang === 'SMK' ? regForm.jurusan : 'Semua Jurusan'}
-                disabled={regForm.jenjang !== 'SMK'}
-                onChange={(e) =>
-                  setRegForm({ ...regForm, jurusan: e.target.value })
-                }
-                className="w-full px-2.5 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37] disabled:opacity-50"
-              >
-                {regForm.jenjang === 'SMK' ? (
-                  SMK_JURUSAN_OPTIONS.map((jur) => (
-                    <option key={jur} value={jur}>
-                      {jur}
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  Kelas:
+                </label>
+                <select
+                  value={regForm.kelas}
+                  onChange={(e) =>
+                    setRegForm({ ...regForm, kelas: e.target.value })
+                  }
+                  className="w-full px-2.5 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+                >
+                  {availableKelasOptions.map((kls) => (
+                    <option key={kls} value={kls}>
+                      Kelas {kls}
                     </option>
-                  ))
-                ) : (
-                  <option value="Semua Jurusan">Umum / Nasional</option>
-                )}
-              </select>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+                  Jurusan:
+                </label>
+                <select
+                  value={regForm.jenjang === 'SMK' ? regForm.jurusan : 'Semua Jurusan'}
+                  disabled={regForm.jenjang !== 'SMK'}
+                  onChange={(e) =>
+                    setRegForm({ ...regForm, jurusan: e.target.value })
+                  }
+                  className="w-full px-2.5 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37] disabled:opacity-50"
+                >
+                  {regForm.jenjang === 'SMK' ? (
+                    SMK_JURUSAN_OPTIONS.map((jur) => (
+                      <option key={jur} value={jur}>
+                        {jur}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="Semua Jurusan">Umum / Nasional</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+          <div>
+            <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
+              Nomor WhatsApp (Format 628xxx — Opsional untuk Pengingat):
+            </label>
+            <div className="relative">
+              <Phone className="w-3.5 h-3.5 text-[#25D366] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="tel"
+                value={regForm.phone}
+                onChange={(e) =>
+                  setRegForm({ ...regForm, phone: e.target.value })
+                }
+                placeholder="Contoh: 6281234567890 atau 081234567890"
+                className="w-full pl-8 pr-3 py-2 rounded-xl text-xs font-mono bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#D4AF37]"
+              />
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full py-2.5 rounded-xl font-cinzel font-bold text-xs bg-emerald-500 text-[#12100E] hover:bg-emerald-400 transition-all flex items-center justify-center gap-2 shadow-lg mt-2"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Daftarkan Akun &amp; Masuk</span>
-          </button>
-        </form>
-      )}
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-2.5 rounded-xl font-cinzel font-bold text-xs bg-emerald-500 text-[#12100E] hover:bg-emerald-400 transition-all flex items-center justify-center gap-2 shadow-lg mt-2"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Daftarkan Akun &amp; Masuk</span>
+            </button>
+          </form>
+        )}
 
-      {/* TAB 3: QUICK CHARACTER PICK */}
-      {activeTab === 'quick' && (
-        <div className="space-y-3">
-          <p className="text-[11px] text-[#A89F91] text-center mb-2">
-            Klik salah satu akun demo di bawah untuk berpindah role secara instan:
-          </p>
+        {/* TAB 3: QUICK CHARACTER PICK */}
+        {activeTab === 'quick' && (
+          <div className="space-y-3">
+            <p className="text-[11px] text-[#A89F91] text-center mb-2">
+              Klik salah satu akun demo di bawah untuk berpindah role secara instan:
+            </p>
 
-          {/* Admin Card */}
-          <button
-            onClick={() => handleQuickLogin(PRESET_USERS.admin)}
-            className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${currentUser?.role === 'admin'
-              ? 'bg-amber-500/20 border-amber-500'
-              : 'bg-black/30 border-white/10 hover:border-amber-500/60 hover:bg-white/5'
-              }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-lg">
-                👑
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-amber-400">
-                    {PRESET_USERS.admin.name}
-                  </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30">
-                    @{PRESET_USERS.admin.username}
-                  </span>
+            {/* Admin Card */}
+            <button
+              onClick={() => handleQuickLogin(PRESET_USERS.admin)}
+              className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${currentUser?.role === 'admin'
+                ? 'bg-amber-500/20 border-amber-500'
+                : 'bg-black/30 border-white/10 hover:border-amber-500/60 hover:bg-white/5'
+                }`}
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-lg">
+                  👑
                 </div>
-                <p className="text-xs text-[#A89F91]">
-                  {PRESET_USERS.admin.title} • {PRESET_USERS.admin.class}
-                </p>
-              </div>
-            </div>
-            <ArrowRight className="w-4 h-4 text-amber-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
-          </button>
-
-          {/* Guru Card */}
-          <button
-            onClick={() => handleQuickLogin(PRESET_USERS.guru)}
-            className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${currentUser?.role === 'guru'
-              ? 'bg-sky-500/20 border-sky-500'
-              : 'bg-black/30 border-white/10 hover:border-sky-500/60 hover:bg-white/5'
-              }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-500/40 flex items-center justify-center text-lg">
-                📜
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-sky-400">
-                    {PRESET_USERS.guru.name}
-                  </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 font-semibold border border-sky-500/30">
-                    @{PRESET_USERS.guru.username}
-                  </span>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-amber-400">
+                      {PRESET_USERS.admin.name}
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30">
+                      @{PRESET_USERS.admin.username}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#A89F91]">
+                    {PRESET_USERS.admin.title} • {PRESET_USERS.admin.class}
+                  </p>
                 </div>
-                <p className="text-xs text-[#A89F91]">
-                  {PRESET_USERS.guru.title} • {PRESET_USERS.guru.class}
-                </p>
               </div>
-            </div>
-            <ArrowRight className="w-4 h-4 text-sky-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
-          </button>
+              <ArrowRight className="w-4 h-4 text-amber-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+            </button>
 
-          {/* Siswa Card */}
-          <button
-            onClick={() => handleQuickLogin(PRESET_USERS.siswa)}
-            className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${currentUser?.role === 'siswa'
-              ? 'bg-emerald-500/20 border-emerald-500'
-              : 'bg-black/30 border-white/10 hover:border-emerald-500/60 hover:bg-white/5'
-              }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-lg">
-                ⚔️
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-emerald-400">
-                    {PRESET_USERS.siswa.name}
-                  </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
-                    @{PRESET_USERS.siswa.username}
-                  </span>
+            {/* Guru Card */}
+            <button
+              onClick={() => handleQuickLogin(PRESET_USERS.guru)}
+              className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${currentUser?.role === 'guru'
+                ? 'bg-sky-500/20 border-sky-500'
+                : 'bg-black/30 border-white/10 hover:border-sky-500/60 hover:bg-white/5'
+                }`}
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-500/40 flex items-center justify-center text-lg">
+                  📜
                 </div>
-                <p className="text-xs text-[#A89F91]">
-                  NISN: {PRESET_USERS.siswa.nisn} • {PRESET_USERS.siswa.class}
-                </p>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-sky-400">
+                      {PRESET_USERS.guru.name}
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 font-semibold border border-sky-500/30">
+                      @{PRESET_USERS.guru.username}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#A89F91]">
+                    {PRESET_USERS.guru.title} • {PRESET_USERS.guru.class}
+                  </p>
+                </div>
               </div>
-            </div>
-            <ArrowRight className="w-4 h-4 text-emerald-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
-          </button>
+              <ArrowRight className="w-4 h-4 text-sky-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+            </button>
+
+            {/* Siswa Card */}
+            <button
+              onClick={() => handleQuickLogin(PRESET_USERS.siswa)}
+              className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${currentUser?.role === 'siswa'
+                ? 'bg-emerald-500/20 border-emerald-500'
+                : 'bg-black/30 border-white/10 hover:border-emerald-500/60 hover:bg-white/5'
+                }`}
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-lg">
+                  ⚔️
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-emerald-400">
+                      {PRESET_USERS.siswa.name}
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
+                      @{PRESET_USERS.siswa.username}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#A89F91]">
+                    NISN: {PRESET_USERS.siswa.nisn} • {PRESET_USERS.siswa.class}
+                  </p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-emerald-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+            </button>
+          </div>
+        )}
+
+        {/* Footer info */}
+        <div className="mt-6 pt-4 border-t border-[#D4AF37]/20 flex items-center justify-between text-[11px] text-[#A89F91]">
+          <span>Sistem Autentikasi:</span>
+          <span className="text-emerald-400 font-semibold">
+            PostgreSQL + Prisma (HTTP-Only Cookie JWT)
+          </span>
         </div>
-      )}
-
-      {/* Footer info */}
-      <div className="mt-6 pt-4 border-t border-[#D4AF37]/20 flex items-center justify-between text-[11px] text-[#A89F91]">
-        <span>Sistem Autentikasi:</span>
-        <span className="text-emerald-400 font-semibold">
-          PostgreSQL + Prisma (HTTP-Only Cookie JWT)
-        </span>
       </div>
-    </div>
     </div >
   );
 }

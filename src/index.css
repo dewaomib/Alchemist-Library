@@ -311,6 +311,7 @@
 /* Dark tinted status cards/badges -> Clean soft modern tints */
 [data-theme="modern"] .bg-emerald-950,
 [data-theme="modern"] .bg-emerald-950\/20,
+[data-theme="modern"] .bg-emerald-950\/35,
 [data-theme="modern"] .bg-emerald-950\/40,
 [data-theme="modern"] .bg-emerald-950\/60,
 [data-theme="modern"] .bg-emerald-950\/70,
@@ -347,6 +348,7 @@
   background-color: #F5F3FF !important;
 }
 
+[data-theme="modern"] .bg-rose-950\/15,
 [data-theme="modern"] .bg-rose-950\/20,
 [data-theme="modern"] .bg-rose-950\/25,
 [data-theme="modern"] .bg-rose-950\/30,
@@ -502,10 +504,12 @@
   color: #0369A1 !important;
 }
 
+[data-theme="modern"] .text-rose-100\/90,
 [data-theme="modern"] .text-rose-200,
 [data-theme="modern"] .text-rose-200\/90,
 [data-theme="modern"] .text-rose-300,
 [data-theme="modern"] .text-rose-300\/80,
+[data-theme="modern"] .text-rose-300\/90,
 [data-theme="modern"] .text-rose-400,
 [data-theme="modern"] .text-red-300,
 [data-theme="modern"] .text-potion-crimson {
@@ -533,9 +537,11 @@
 [data-theme="modern"] .bg-\[\#D4AF37\].text-\[\#12100E\],
 [data-theme="modern"] .bg-gold-alchemy.text-obsidian,
 [data-theme="modern"] .bg-emerald-500.text-\[\#12100E\],
+[data-theme="modern"] .bg-emerald-500.text-slate-950,
 [data-theme="modern"] .bg-sky-400.text-\[\#12100E\],
 [data-theme="modern"] .bg-purple-500.text-white,
 [data-theme="modern"] .bg-rose-500.text-white,
+[data-theme="modern"] .bg-rose-600.text-white,
 [data-theme="modern"] .bg-rose-600\/80.text-white,
 [data-theme="modern"] .bg-\[\#25D366\].text-\[\#0B1F12\] {
   color: #FFFFFF !important;
@@ -612,6 +618,8 @@
 [data-theme="modern"] .border-rose-500\/40,
 [data-theme="modern"] .border-rose-500\/45,
 [data-theme="modern"] .border-rose-500\/50,
+[data-theme="modern"] .border-rose-500\/55,
+[data-theme="modern"] .border-rose-500\/60,
 [data-theme="modern"] .border-rose-400\/60 {
   border-color: #FDA4AF !important;
 }

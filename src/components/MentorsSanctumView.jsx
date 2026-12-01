@@ -11,10 +11,12 @@ import {
   RotateCcw,
   Sparkles,
   Users,
-  Package
+  Package,
+  CreditCard
 } from 'lucide-react';
 import ReadingLogReviewPanel from './ReadingLogReviewPanel';
 import ClassPackageDesk from './ClassPackageDesk';
+import MemberKtaCard from './MemberKtaCard';
 
 export default function MentorsSanctumView({
   currentUser,
@@ -90,6 +92,27 @@ export default function MentorsSanctumView({
           </div>
         </div>
       </section>
+
+      {/* SECTION: KTA DIGITAL GURU */}
+      {currentUser && (
+        <section className="parchment-card rounded-2xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D4AF37]/20 pb-3">
+            <div>
+              <div className="flex items-center gap-2 text-xs text-sky-400 font-cinzel tracking-widest uppercase">
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>KARTU TANDA ANGGOTA GURU</span>
+              </div>
+              <h2 className="font-cinzel text-lg sm:text-xl font-bold text-[#F4E8C1] mt-0.5">
+                KTA Digital Pendidik &amp; QR Code
+              </h2>
+            </div>
+            <span className="text-xs text-[#A89F91]">
+              Gunakan QR Code ini untuk presensi Kiosk &amp; transaksi sirkulasi perpustakaan.
+            </span>
+          </div>
+          <MemberKtaCard member={currentUser} showActions />
+        </section>
+      )}
 
       {/* SECTION BARU: PAKET KELAS 1 HARI */}
       {packageLoanForm && setPackageLoanForm && onSubmitPackageLoan && (

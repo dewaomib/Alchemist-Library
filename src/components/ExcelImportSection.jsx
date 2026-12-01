@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   Download,
@@ -16,15 +16,20 @@ import * as XLSX from 'xlsx';
 import confetti from 'canvas-confetti';
 import {
   JENJANG_OPTIONS,
-  KELAS_BY_JENJANG,
   SMK_JURUSAN_OPTIONS,
   JENIS_BUKU_OPTIONS,
   normalizeJenjang,
   normalizeKelas,
   normalizeJurusan,
-  normalizeJenisBuku,
-  normalizeNisn
+  normalizeJenisBuku
 } from '../utils/libraryUtils';
+import {
+  downloadStudentExcelTemplate,
+  extractStudentRowsFromWorkbookBuffer,
+  parseAndValidateStudentRows,
+  STUDENT_EXCEL_HEADERS,
+  STUDENT_TEMPLATE_SAMPLE_ROWS
+} from '../utils/studentExcelUtils';
 
 // ==========================================
 // 1. TEMPLATE KOLOM BUKU KURIKULUM BERTINGKAT
@@ -92,36 +97,6 @@ const SAMPLE_BOOK_TEMPLATE_ROWS = [
     Link_PDF: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'
   },
   {
-    Kode_Buku: 'BK-BM-104',
-    Judul_Buku: 'Pengantar Akuntansi & Manajemen Perkantoran Kelas 10 BM',
-    Penulis: 'Dra. Ratna Sari, M.M.',
-    Penerbit: 'Salemba Empat',
-    Tahun_Terbit: 2023,
-    Jenjang: 'SMK',
-    Kelas: '10',
-    Jurusan: 'BM',
-    Jenis_Buku: 'Buku Paket Wajib',
-    Kategori: 'Philosophy',
-    Stok_Fisik: 14,
-    Link_Cover: '',
-    Link_PDF: ''
-  },
-  {
-    Kode_Buku: 'BK-TKR-105',
-    Judul_Buku: 'Modul Praktik Teknologi Dasar Otomotif & Mesin Kelas 10 TKR/TR',
-    Penulis: 'Ir. Hendro Wibowo',
-    Penerbit: 'Pustaka Otomotif',
-    Tahun_Terbit: 2024,
-    Jenjang: 'SMK',
-    Kelas: '10',
-    Jurusan: 'TKR/TR',
-    Jenis_Buku: 'Modul Praktik',
-    Kategori: "Artificer's Craft",
-    Stok_Fisik: 10,
-    Link_Cover: '',
-    Link_PDF: ''
-  },
-  {
     Kode_Buku: 'BK-SMP-071',
     Judul_Buku: 'Ilmu Pengetahuan Alam (IPA) Terpadu SMP Kelas 7',
     Penulis: 'Prof. Sri Rahayu',
@@ -138,75 +113,45 @@ const SAMPLE_BOOK_TEMPLATE_ROWS = [
   }
 ];
 
-// ==========================================
-// 2. TEMPLATE KOLOM SISWA BERBASIS NISN & USERNAME
-// ==========================================
-const STUDENT_TEMPLATE_COLUMNS = [
-  'NISN',
-  'Nama_Lengkap',
-  'Username',
-  'Password',
-  'Jenjang',
-  'Kelas',
-  'Jurusan'
-];
-
-const SAMPLE_STUDENT_TEMPLATE_ROWS = [
-  {
-    NISN: '0081234567',
-    Nama_Lengkap: 'Reza Rahadian Putra',
-    Username: 'reza.tkj10',
-    Password: 'password123',
-    Jenjang: 'SMK',
-    Kelas: '10',
-    Jurusan: 'TKJ'
-  },
-  {
-    NISN: '0089876543',
-    Nama_Lengkap: 'Putri Ayu Wulandari',
-    Username: 'putri.bm10',
-    Password: 'password123',
-    Jenjang: 'SMK',
-    Kelas: '10',
-    Jurusan: 'BM'
-  },
-  {
-    NISN: '0075554321',
-    Nama_Lengkap: 'Rangga Pratama Saputra',
-    Username: 'rangga.tkr11',
-    Password: 'password123',
-    Jenjang: 'SMK',
-    Kelas: '11',
-    Jurusan: 'TKR/TR'
-  },
-  {
-    NISN: '0091122334',
-    Nama_Lengkap: 'Zahra Aulia Rahma',
-    Username: 'zahra.smp7',
-    Password: 'password123',
-    Jenjang: 'SMP',
-    Kelas: '7',
-    Jurusan: 'Semua Jurusan'
-  }
-];
-
 export default function ExcelImportSection({
   existingBooks = [],
   existingMembers = [],
   onImportBooks,
   onImportMembers,
-  isProcessing = false
+  isProcessing = false,
+  initialImportType = 'books'
 }) {
-  const [importType, setImportType] = useState('books'); // 'books' | 'students'
+  const [importType, setImportType] = useState(initialImportType || 'books');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [rawStudentSheetRows, setRawStudentSheetRows] = useState([]);
   const [parsedBookRows, setParsedBookRows] = useState([]);
   const [parsedStudentRows, setParsedStudentRows] = useState([]);
+  const [allowUpdateExisting, setAllowUpdateExisting] = useState(false);
   const [parseError, setParseError] = useState('');
+  const [importReport, setImportReport] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isSubmittingStudents, setIsSubmittingStudents] = useState(false);
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (initialImportType === 'books' || initialImportType === 'students') {
+      setImportType(initialImportType);
+    }
+  }, [initialImportType]);
+
+  // Re-validasi baris siswa saat toggle "Perbarui jika NISN sudah terdaftar" berubah
+  useEffect(() => {
+    if (importType === 'students' && rawStudentSheetRows.length > 0) {
+      const result = parseAndValidateStudentRows(rawStudentSheetRows, existingMembers, {
+        allowUpdateExisting
+      });
+      setParsedStudentRows(result.rows);
+    }
+  }, [allowUpdateExisting, existingMembers, importType, rawStudentSheetRows]);
 
   const handleClear = () => {
     setSelectedFile(null);
+    setRawStudentSheetRows([]);
     setParsedBookRows([]);
     setParsedStudentRows([]);
     setParseError('');
@@ -223,47 +168,26 @@ export default function ExcelImportSection({
           header: BOOK_TEMPLATE_COLUMNS
         });
         worksheet['!cols'] = [
-          { wch: 15 }, // Kode_Buku
-          { wch: 42 }, // Judul_Buku
-          { wch: 22 }, // Penulis
-          { wch: 20 }, // Penerbit
-          { wch: 13 }, // Tahun_Terbit
-          { wch: 10 }, // Jenjang
-          { wch: 10 }, // Kelas
-          { wch: 16 }, // Jurusan
-          { wch: 18 }, // Jenis_Buku
-          { wch: 18 }, // Kategori
-          { wch: 12 }, // Stok_Fisik
-          { wch: 35 }, // Link_Cover
-          { wch: 45 }  // Link_PDF
+          { wch: 15 },
+          { wch: 42 },
+          { wch: 22 },
+          { wch: 20 },
+          { wch: 13 },
+          { wch: 10 },
+          { wch: 10 },
+          { wch: 16 },
+          { wch: 18 },
+          { wch: 18 },
+          { wch: 12 },
+          { wch: 35 },
+          { wch: 45 }
         ];
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, worksheet, 'Template_Buku_Kurikulum');
         XLSX.writeFile(workbook, 'Template_Import_Buku_Kurikulum.xlsx');
       } else {
-        const worksheet = XLSX.utils.json_to_sheet(SAMPLE_STUDENT_TEMPLATE_ROWS, {
-          header: STUDENT_TEMPLATE_COLUMNS
-        });
-        // Pastikan sel NISN diformat sebagai teks ('s') agar angka nol di awal (0081234567) tidak hilang di Excel
-        SAMPLE_STUDENT_TEMPLATE_ROWS.forEach((row, index) => {
-          const cellRef = `A${index + 2}`;
-          if (worksheet[cellRef]) {
-            worksheet[cellRef].t = 's';
-            worksheet[cellRef].z = '@';
-          }
-        });
-        worksheet['!cols'] = [
-          { wch: 16 }, // NISN
-          { wch: 28 }, // Nama_Lengkap
-          { wch: 18 }, // Username
-          { wch: 16 }, // Password
-          { wch: 10 }, // Jenjang
-          { wch: 10 }, // Kelas
-          { wch: 16 }  // Jurusan
-        ];
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, 'Template_Siswa_NISN');
-        XLSX.writeFile(workbook, 'Template_Import_Siswa_NISN.xlsx');
+        // Template Excel 2-Sheet Asli: Sheet 1 Data_Siswa (Text '@' untuk NISN & No_WhatsApp) + Sheet 2 Petunjuk_Pengisian
+        downloadStudentExcelTemplate('Template_Import_Data_Siswa.xlsx');
       }
     } catch (err) {
       console.error('Error downloading xlsx template:', err);
@@ -303,16 +227,16 @@ export default function ExcelImportSection({
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
       } else {
-        const headerRow = STUDENT_TEMPLATE_COLUMNS.join(',');
-        const rows = SAMPLE_STUDENT_TEMPLATE_ROWS.map((r) =>
+        const headerRow = STUDENT_EXCEL_HEADERS.join(',');
+        const rows = STUDENT_TEMPLATE_SAMPLE_ROWS.map((r) =>
           [
             `"${r.NISN}"`,
             `"${r.Nama_Lengkap.replace(/"/g, '""')}"`,
-            `"${r.Username}"`,
-            `"${r.Password}"`,
-            `"${r.Jenjang}"`,
+            `"${r.Jenis_Kelamin}"`,
             `"${r.Kelas}"`,
-            `"${r.Jurusan}"`
+            `"${r.No_WhatsApp}"`,
+            `"${r.Email}"`,
+            `"${r.Password_Awal}"`
           ].join(',')
         );
         const csvContent = '\uFEFF' + [headerRow, ...rows].join('\r\n');
@@ -320,7 +244,7 @@ export default function ExcelImportSection({
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.setAttribute('download', 'Template_Import_Siswa_NISN.csv');
+        link.setAttribute('download', 'Template_Import_Data_Siswa.csv');
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -346,7 +270,9 @@ export default function ExcelImportSection({
   // Process Uploaded File (Books or Students)
   const processFile = (file) => {
     setParseError('');
+    setImportReport(null);
     setSelectedFile(file);
+    setRawStudentSheetRows([]);
     setParsedBookRows([]);
     setParsedStudentRows([]);
 
@@ -355,20 +281,18 @@ export default function ExcelImportSection({
     reader.onload = (e) => {
       try {
         const buffer = e.target.result;
-        const workbook = XLSX.read(buffer, { type: 'array', raw: false });
-
-        if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
-          throw new Error('Berkas Excel kosong atau tidak memiliki lembar kerja (worksheet).');
-        }
-
-        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-        const rawJson = XLSX.utils.sheet_to_json(firstSheet, { defval: '', raw: false });
-
-        if (!rawJson || rawJson.length === 0) {
-          throw new Error('Tidak ada data baris yang ditemukan di dalam lembar kerja.');
-        }
 
         if (importType === 'books') {
+          const workbook = XLSX.read(buffer, { type: 'array', raw: false });
+          if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+            throw new Error('Berkas Excel kosong atau tidak memiliki lembar kerja (worksheet).');
+          }
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+          const rawJson = XLSX.utils.sheet_to_json(firstSheet, { defval: '', raw: false });
+          if (!rawJson || rawJson.length === 0) {
+            throw new Error('Tidak ada data baris yang ditemukan di dalam lembar kerja.');
+          }
+
           const existingCodesSet = new Set(
             existingBooks.map((b) => (b.kodeBuku || b.id || '').toLowerCase().trim())
           );
@@ -386,10 +310,14 @@ export default function ExcelImportSection({
             ).trim();
             const kodeBuku = rawKode || `BK-IMP-${Date.now()}-${idx + 1}`;
             const penulis = String(
-              getFieldValue(row, 'Penulis') || getFieldValue(row, 'Author') || 'Tim Penyusun Kurikulum'
+              getFieldValue(row, 'Penulis') ||
+                getFieldValue(row, 'Author') ||
+                'Tim Penyusun Kurikulum'
             ).trim();
             const penerbit = String(
-              getFieldValue(row, 'Penerbit') || getFieldValue(row, 'Publisher') || 'Pustaka Sekolah'
+              getFieldValue(row, 'Penerbit') ||
+                getFieldValue(row, 'Publisher') ||
+                'Pustaka Sekolah'
             ).trim();
             const tahunRaw = parseInt(
               getFieldValue(row, 'Tahun_Terbit') || getFieldValue(row, 'Tahun') || '2024',
@@ -407,7 +335,9 @@ export default function ExcelImportSection({
             const jurusan = normalizeJurusan(rawJurusan, jenjang);
 
             const rawJenisBuku = String(
-              getFieldValue(row, 'Jenis_Buku') || getFieldValue(row, 'Jenis') || 'Buku Paket Wajib'
+              getFieldValue(row, 'Jenis_Buku') ||
+                getFieldValue(row, 'Jenis') ||
+                'Buku Paket Wajib'
             ).trim();
             const jenisBuku = normalizeJenisBuku(rawJenisBuku);
 
@@ -468,115 +398,24 @@ export default function ExcelImportSection({
 
           setParsedBookRows(parsedList);
         } else {
-          // PARSE & VALIDATE STUDENT ROWS PER BARIS
-          const existingNisnSet = new Set(
-            existingMembers.map((m) => String(m.nisn || '').trim()).filter(Boolean)
-          );
-          const existingUsernameSet = new Set(
-            existingMembers.map((m) => String(m.username || '').toLowerCase().trim()).filter(Boolean)
-          );
-          const seenNisnInFile = new Set();
-          const seenUsernameInFile = new Set();
+          // PARSE & VALIDASI DATA SISWA (SINKRON 100% DENGAN TEMPLATE 2-SHEET Data_Siswa)
+          const rawJson = extractStudentRowsFromWorkbookBuffer(buffer);
+          if (!rawJson || rawJson.length === 0) {
+            throw new Error('Tidak ada baris data siswa ditemukan pada sheet Data_Siswa.');
+          }
 
-          const parsedStudents = [];
-
-          rawJson.forEach((row, idx) => {
-            const rawNisnVal = String(
-              getFieldValue(row, 'NISN') || getFieldValue(row, 'Kode_Kartu') || ''
-            ).trim();
-            const rawName = String(
-              getFieldValue(row, 'Nama_Lengkap') ||
-                getFieldValue(row, 'Nama') ||
-                getFieldValue(row, 'Name') ||
-                ''
-            ).trim();
-            const rawUsername = String(getFieldValue(row, 'Username') || '').trim();
-            const rawPassword = String(getFieldValue(row, 'Password') || '').trim();
-            const rawJenjang = String(getFieldValue(row, 'Jenjang') || 'SMK')
-              .trim()
-              .toUpperCase();
-            const rawKelas = String(getFieldValue(row, 'Kelas') || '10').trim();
-            const rawJurusan = String(getFieldValue(row, 'Jurusan') || 'Semua Jurusan').trim();
-
-            if (!rawNisnVal && !rawName && !rawUsername) return;
-
-            const nisn = normalizeNisn(rawNisnVal);
-            const username = rawUsername
-              .toLowerCase()
-              .replace(/\s+/g, '')
-              .replace(/[^a-z0-9._-]/g, '');
-            const name = rawName || username || `Siswa ${idx + 1}`;
-            const password = rawPassword || 'password123';
-
-            const errors = [];
-
-            if (!nisn) {
-              errors.push('NISN kosong');
-            } else if (!/^\d{5,15}$/.test(nisn)) {
-              errors.push('NISN harus berupa digit teks (5-15 karakter)');
-            } else if (seenNisnInFile.has(nisn)) {
-              errors.push('NISN duplikat di dalam file');
-            }
-            if (nisn) seenNisnInFile.add(nisn);
-
-            if (!username || username.length < 3) {
-              errors.push('Username minimal 3 karakter');
-            } else if (seenUsernameInFile.has(username)) {
-              errors.push('Username duplikat di dalam file');
-            }
-            if (username) seenUsernameInFile.add(username);
-
-            if (!rawPassword || rawPassword.length < 4) {
-              errors.push('Password minimal 4 karakter');
-            }
-
-            if (!['SMP', 'SMA', 'SMK'].includes(rawJenjang)) {
-              errors.push(`Jenjang "${rawJenjang}" tidak valid (gunakan SMP, SMA, atau SMK)`);
-            }
-
-            const normJenjang = ['SMP', 'SMA', 'SMK'].includes(rawJenjang) ? rawJenjang : 'SMK';
-            const allowedKelas = KELAS_BY_JENJANG[normJenjang] || ['10', '11', '12'];
-            const normKelas = normalizeKelas(rawKelas, normJenjang);
-            if (!allowedKelas.includes(String(rawKelas).replace(/[^0-9]/g, '') || normKelas)) {
-              errors.push(`Kelas "${rawKelas}" tidak sesuai untuk jenjang ${normJenjang}`);
-            }
-
-            const normJurusan = normalizeJurusan(rawJurusan, normJenjang);
-            const isUpdate =
-              existingNisnSet.has(nisn) || existingUsernameSet.has(username);
-
-            parsedStudents.push({
-              rowNumber: idx + 2,
-              id: `student-${nisn || Date.now()}-${idx}`,
-              cardCode: nisn,
-              nisn,
-              name,
-              username,
-              password,
-              role: 'siswa',
-              jenjang: normJenjang,
-              kelas: normKelas,
-              jurusan: normJurusan,
-              level: normKelas,
-              className: `${normJenjang} Kelas ${normKelas}${
-                normJenjang === 'SMK' ? ` ${normJurusan}` : ''
-              }`,
-              classLabel: `${normJenjang} • Kelas ${normKelas} • Jurusan ${normJurusan}`,
-              avatar: '⚔️',
-              color: '#10B981',
-              isUpdate,
-              isValid: errors.length === 0,
-              errors
-            });
+          const parsed = parseAndValidateStudentRows(rawJson, existingMembers, {
+            allowUpdateExisting
           });
 
-          if (parsedStudents.length === 0) {
+          if (parsed.rows.length === 0) {
             throw new Error(
-              'Tidak ditemukan baris data siswa. Pastikan kolom NISN, Username, Password, Jenjang, Kelas, dan Jurusan terisi.'
+              'Tidak ditemukan baris data siswa. Pastikan kolom NISN, Nama_Lengkap, dan Kelas terisi.'
             );
           }
 
-          setParsedStudentRows(parsedStudents);
+          setRawStudentSheetRows(rawJson);
+          setParsedStudentRows(parsed.rows);
         }
       } catch (err) {
         console.error('Error parsing file:', err);
@@ -615,19 +454,48 @@ export default function ExcelImportSection({
     handleClear();
   };
 
-  const handleConfirmStudentImport = () => {
+  const handleConfirmStudentImport = async () => {
     const validStudents = parsedStudentRows.filter((r) => r.isValid);
+    const clientFailed = parsedStudentRows
+      .filter((r) => !r.isValid)
+      .map((r) => ({
+        rowNumber: r.rowNumber,
+        nisn: r.nisn || '-',
+        nama: r.name || '-',
+        reasons: r.errors
+      }));
+
     if (validStudents.length === 0) return;
-    onImportMembers?.(validStudents);
+    setIsSubmittingStudents(true);
+    setParseError('');
     try {
-      confetti({
-        particleCount: 80,
-        spread: 70,
-        origin: { y: 0.6 },
-        colors: ['#10B981', '#D4AF37', '#38BDF8']
+      const serverRes = await onImportMembers?.(validStudents, {
+        allowUpdateExisting
       });
-    } catch {}
-    handleClear();
+
+      const mergedFailed = [...clientFailed, ...(serverRes?.failedRows || [])];
+      setImportReport({
+        insertedCount: Number(serverRes?.insertedCount ?? validStudents.length),
+        updatedCount: Number(serverRes?.updatedCount ?? 0),
+        failedCount: mergedFailed.length,
+        failedRows: mergedFailed
+      });
+
+      try {
+        confetti({
+          particleCount: 80,
+          spread: 70,
+          origin: { y: 0.6 },
+          colors: ['#10B981', '#D4AF37', '#38BDF8']
+        });
+      } catch {}
+
+      handleClear();
+    } catch (err) {
+      setParseError(err?.message || 'Gagal menyimpan data siswa ke database.');
+    } finally {
+      setIsSubmittingStudents(false);
+    }
   };
 
   const newBookCount = parsedBookRows.filter((r) => !r.isUpdate).length;
@@ -638,22 +506,22 @@ export default function ExcelImportSection({
 
   return (
     <div className="space-y-6">
-      {/* MODE SWITCHER: IMPORT BUKU vs IMPORT SISWA (NISN & USERNAME) */}
+      {/* MODE SWITCHER: IMPORT BUKU vs IMPORT SISWA */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D4AF37]/20 pb-4">
         <div>
           <div className="flex items-center gap-2 text-xs text-[#D4AF37] font-cinzel tracking-widest uppercase">
             <FileSpreadsheet className="w-4 h-4" />
-            <span>BULK DATA INGESTION • KURIKULUM &amp; AKUN SISWA NISN</span>
+            <span>BULK DATA INGESTION • KURIKULUM &amp; DATA SISWA (2-SHEET XLSX)</span>
           </div>
           <h2 className="font-cinzel text-xl sm:text-2xl font-bold text-[#F4E8C1] mt-0.5">
             {importType === 'books'
               ? 'Import Koleksi Buku Kurikulum Bertingkat (Excel / CSV)'
-              : 'Import Data Siswa & Akun NISN (Username & Password)'}
+              : 'Import Data Siswa Massal (Template Excel 2-Sheet & Validasi)'}
           </h2>
           <p className="text-xs text-[#A89F91] mt-1 max-w-2xl leading-relaxed">
             {importType === 'books'
               ? 'Mendukung atribut kurikulum bertingkat: Jenjang (SMP, SMA, SMK, Umum), Kelas (7-12), Jurusan (BM, TKR/TR, TKJ, Semua Jurusan), dan Jenis Buku.'
-              : 'Mendukung kolom NISN (teks utuh dengan angka nol di awal seperti 0081234567), Username, Password, Jenjang, Kelas, dan Jurusan lengkap dengan validasi per baris.'}
+              : 'Sinkron penuh dengan Template Excel (.xlsx) 2-Sheet: Data_Siswa & Petunjuk_Pengisian. Kolom NISN & No_WhatsApp diformat Text (@), password otomatis memakai NISN jika dikosongkan dan di-hash aman (bcrypt).'}
           </p>
         </div>
 
@@ -662,9 +530,10 @@ export default function ExcelImportSection({
             type="button"
             onClick={() => {
               setImportType('books');
+              setImportReport(null);
               handleClear();
             }}
-            className={`px-3.5 py-2 rounded-lg font-cinzel font-bold text-xs flex items-center gap-1.5 transition-all ${
+            className={`px-3.5 py-2 rounded-lg font-cinzel font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
               importType === 'books'
                 ? 'bg-[#D4AF37] text-[#12100E] shadow'
                 : 'text-[#A89F91] hover:text-[#F4E8C1]'
@@ -677,16 +546,17 @@ export default function ExcelImportSection({
             type="button"
             onClick={() => {
               setImportType('students');
+              setImportReport(null);
               handleClear();
             }}
-            className={`px-3.5 py-2 rounded-lg font-cinzel font-bold text-xs flex items-center gap-1.5 transition-all ${
+            className={`px-3.5 py-2 rounded-lg font-cinzel font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
               importType === 'students'
                 ? 'bg-emerald-500 text-[#12100E] shadow'
                 : 'text-[#A89F91] hover:text-[#F4E8C1]'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>2. Import Siswa (NISN &amp; Username)</span>
+            <span>2. Import Data Siswa (.xlsx)</span>
           </button>
         </div>
       </div>
@@ -699,7 +569,7 @@ export default function ExcelImportSection({
             <span>
               {importType === 'books'
                 ? 'Format Kolom Template Buku Kurikulum (13 Kolom):'
-                : 'Format Kolom Template Siswa Berbasis NISN (7 Kolom — Tanpa Email):'}
+                : 'Format Template Siswa (.xlsx — 2 Sheet: Data_Siswa & Petunjuk_Pengisian):'}
             </span>
           </div>
 
@@ -707,18 +577,18 @@ export default function ExcelImportSection({
             <button
               type="button"
               onClick={handleDownloadXlsxTemplate}
-              className="px-4 py-2 rounded-xl font-cinzel font-semibold text-xs bg-[#1E1916] border border-[#D4AF37]/40 hover:bg-[#D4AF37]/15 text-[#F4E8C1] transition-all flex items-center gap-2 shadow-sm"
+              className="px-4 py-2 rounded-xl font-cinzel font-semibold text-xs bg-[#1E1916] border border-[#D4AF37]/40 hover:bg-[#D4AF37]/15 text-[#F4E8C1] transition-all flex items-center gap-2 shadow-sm cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
               <span>
-                Download Template {importType === 'books' ? 'Buku' : 'Siswa'} (.xlsx)
+                Download Template {importType === 'books' ? 'Buku' : 'Excel Siswa'} (.xlsx)
               </span>
             </button>
 
             <button
               type="button"
               onClick={handleDownloadCsvTemplate}
-              className="px-3.5 py-2 rounded-xl font-cinzel font-semibold text-xs bg-[#1E1916] border border-white/10 hover:border-[#D4AF37]/40 text-[#A89F91] hover:text-[#F4E8C1] transition-all flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl font-cinzel font-semibold text-xs bg-[#1E1916] border border-white/10 hover:border-[#D4AF37]/40 text-[#A89F91] hover:text-[#F4E8C1] transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Template .CSV</span>
@@ -733,7 +603,7 @@ export default function ExcelImportSection({
             </div>
             <div className="p-2 rounded-lg bg-[#12100E] border border-emerald-500/25">
               <strong className="text-emerald-300">Jenjang &amp; Kelas:</strong>{' '}
-              <code>{JENJANG_OPTIONS.join(' / ')}</code> • Kelas <code>7-9</code>, <code>10-12</code>, <code>Semua</code>.
+              <code>{JENJANG_OPTIONS.join(' / ')}</code> • Kelas <code>7-12</code> / <code>Semua</code>.
             </div>
             <div className="p-2 rounded-lg bg-[#12100E] border border-sky-500/25">
               <strong className="text-sky-300">Jurusan (SMK):</strong>{' '}
@@ -745,28 +615,106 @@ export default function ExcelImportSection({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px] text-[#A89F91]">
-            <div className="p-2 rounded-lg bg-[#12100E] border border-emerald-500/25">
-              <strong className="text-emerald-300">1. NISN (Teks):</strong> Nomor Induk Siswa Nasional (angka 0 di awal seperti <code>0081234567</code> aman terjaga).
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] text-[#A89F91]">
+              <div className="p-2 rounded-lg bg-[#12100E] border border-emerald-500/25">
+                <strong className="text-emerald-300">NISN (Wajib • Text @):</strong> 5–15 digit, angka <code>0</code> depan aman dari format ilmiah Excel.
+              </div>
+              <div className="p-2 rounded-lg bg-[#12100E] border border-white/5">
+                <strong className="text-[#F4E8C1]">Nama_Lengkap &amp; Kelas (Wajib):</strong> Contoh kelas <code>SMK 10 TKJ</code>, <code>SMA 11 IPA</code>, <code>SMP 8A</code>.
+              </div>
+              <div className="p-2 rounded-lg bg-[#12100E] border border-sky-500/25">
+                <strong className="text-sky-300">Jenis_Kelamin &amp; No_WhatsApp:</strong> <code>L</code>/<code>P</code> &amp; nomor <code>628xxx</code> (Text @).
+              </div>
+              <div className="p-2 rounded-lg bg-[#12100E] border border-[#D4AF37]/25">
+                <strong className="text-[#D4AF37]">Email &amp; Password_Awal:</strong> Opsional. Jika <code>Password_Awal</code> kosong, otomatis diisi <strong>NISN</strong>.
+              </div>
             </div>
-            <div className="p-2 rounded-lg bg-[#12100E] border border-white/5">
-              <strong className="text-[#F4E8C1]">2. Nama_Lengkap:</strong> Nama lengkap siswa pada kartu pelajar.
-            </div>
-            <div className="p-2 rounded-lg bg-[#12100E] border border-[#D4AF37]/25">
-              <strong className="text-[#D4AF37]">3. Username &amp; 4. Password:</strong> Kredensial login siswa (tanpa email).
-            </div>
-            <div className="p-2 rounded-lg bg-[#12100E] border border-white/5">
-              <strong className="text-[#F4E8C1]">5. Jenjang:</strong> <code>SMP</code>, <code>SMA</code>, atau <code>SMK</code>.
-            </div>
-            <div className="p-2 rounded-lg bg-[#12100E] border border-white/5">
-              <strong className="text-[#F4E8C1]">6. Kelas:</strong> <code>7, 8, 9</code> (SMP) atau <code>10, 11, 12</code> (SMA/SMK).
-            </div>
-            <div className="p-2 rounded-lg bg-[#12100E] border border-sky-500/25">
-              <strong className="text-sky-300">7. Jurusan:</strong> <code>TKJ</code>, <code>BM</code>, <code>TKR/TR</code>, atau <code>Semua Jurusan</code>.
-            </div>
+
+            <label className="inline-flex items-center gap-2 text-[11px] text-[#C8BFA9] cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={allowUpdateExisting}
+                onChange={(e) => setAllowUpdateExisting(e.target.checked)}
+                className="accent-emerald-500 w-3.5 h-3.5"
+              />
+              <span>
+                Izinkan perbarui profil jika NISN sudah terdaftar di database (biarkan tidak dicentang untuk menolak baris duplikat).
+              </span>
+            </label>
           </div>
         )}
       </div>
+
+      {/* LAPORAN RINGKAS HASIL IMPORT SISWA */}
+      {importType === 'students' && importReport && (
+        <section className="p-5 rounded-2xl bg-black/35 border border-emerald-500/40 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-cinzel font-bold text-sm text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Laporan Hasil Import Data Siswa</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setImportReport(null)}
+              className="text-[#A89F91] hover:text-[#F4E8C1] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+              <span className="text-[10px] text-[#A89F91] block">Berhasil Ditambahkan (Baru)</span>
+              <strong className="font-cinzel text-lg text-emerald-400">
+                {importReport.insertedCount} Siswa
+              </strong>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
+              <span className="text-[10px] text-[#A89F91] block">Berhasil Diperbarui</span>
+              <strong className="font-cinzel text-lg text-amber-300">
+                {importReport.updatedCount} Siswa
+              </strong>
+            </div>
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30">
+              <span className="text-[10px] text-[#A89F91] block">Baris Gagal / Dilewati</span>
+              <strong className="font-cinzel text-lg text-rose-400">
+                {importReport.failedCount} Baris
+              </strong>
+            </div>
+          </div>
+
+          {importReport.failedRows?.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="font-bold text-rose-300">Detail Baris yang Gagal Validasi:</p>
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-rose-500/30 bg-[#12100E]">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-rose-950/40 text-rose-300 border-b border-rose-500/20">
+                    <tr>
+                      <th className="py-2 px-3">Baris</th>
+                      <th className="py-2 px-3">NISN</th>
+                      <th className="py-2 px-3">Nama</th>
+                      <th className="py-2 px-3">Alasan Gagal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {importReport.failedRows.map((f, i) => (
+                      <tr key={i}>
+                        <td className="py-2 px-3 font-mono text-[#A89F91]">#{f.rowNumber}</td>
+                        <td className="py-2 px-3 font-mono text-rose-200">{f.nisn}</td>
+                        <td className="py-2 px-3 text-[#F4E8C1]">{f.nama}</td>
+                        <td className="py-2 px-3 text-rose-300">
+                          {(f.reasons || []).join('; ')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* DROPZONE / FILE UPLOAD */}
       <div
@@ -799,10 +747,13 @@ export default function ExcelImportSection({
           <h3 className="font-cinzel font-bold text-base text-[#F4E8C1]">
             {selectedFile
               ? selectedFile.name
-              : `Pilih Berkas Excel ${importType === 'books' ? 'Buku Kurikulum' : 'Data Siswa NISN'} atau Seret ke Sini`}
+              : `Pilih Berkas Excel ${
+                  importType === 'books' ? 'Buku Kurikulum' : 'Data Siswa (Sheet Data_Siswa)'
+                } atau Seret ke Sini`}
           </h3>
           <p className="text-xs text-[#A89F91] mt-0.5">
-            Mendukung format berkas <strong>.xlsx</strong>, <strong>.xls</strong>, dan <strong>.csv</strong>
+            Mendukung format berkas <strong>.xlsx</strong>, <strong>.xls</strong>, dan{' '}
+            <strong>.csv</strong>
           </p>
         </div>
 
@@ -848,7 +799,7 @@ export default function ExcelImportSection({
               <button
                 type="button"
                 onClick={handleClear}
-                className="p-1.5 rounded-lg text-[#A89F91] hover:text-[#F4E8C1] hover:bg-white/5"
+                className="p-1.5 rounded-lg text-[#A89F91] hover:text-[#F4E8C1] hover:bg-white/5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -902,9 +853,7 @@ export default function ExcelImportSection({
                         {row.jurusan}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 text-purple-300 font-medium">
-                      {row.jenisBuku}
-                    </td>
+                    <td className="py-2.5 px-3 text-purple-300 font-medium">{row.jenisBuku}</td>
                     <td className="py-2.5 px-3 text-center font-bold text-emerald-400">
                       {row.totalStock}
                     </td>
@@ -935,7 +884,7 @@ export default function ExcelImportSection({
               type="button"
               disabled={isProcessing}
               onClick={handleConfirmBookImport}
-              className="px-6 py-3 rounded-xl font-cinzel font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl transition-all bg-gradient-to-r from-emerald-500 via-amber-500 to-emerald-600 text-[#12100E] hover:brightness-110"
+              className="px-6 py-3 rounded-xl font-cinzel font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl transition-all bg-gradient-to-r from-emerald-500 via-amber-500 to-emerald-600 text-[#12100E] hover:brightness-110 cursor-pointer"
             >
               <Database className={`w-4 h-4 ${isProcessing ? 'animate-spin' : ''}`} />
               <span>Simpan {parsedBookRows.length} Buku Kurikulum ke Database</span>
@@ -944,17 +893,17 @@ export default function ExcelImportSection({
         </section>
       )}
 
-      {/* PREVIEW TABLE 2: PARSED STUDENT ROWS WITH PER-ROW VALIDATION */}
+      {/* PREVIEW TABLE 2: PARSED STUDENT ROWS WITH STRICT PER-ROW VALIDATION */}
       {importType === 'students' && parsedStudentRows.length > 0 && (
         <section className="space-y-4 pt-2 animate-fadeIn">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#171311] p-4 rounded-xl border border-emerald-500/30">
             <div>
               <h3 className="font-cinzel font-bold text-base text-[#F4E8C1] flex items-center gap-2">
                 <Users className="w-4 h-4 text-emerald-400" />
-                <span>Validasi Import Siswa per Baris ({parsedStudentRows.length} Siswa)</span>
+                <span>Validasi Import Siswa per Baris ({parsedStudentRows.length} Baris)</span>
               </h3>
               <p className="text-xs text-[#A89F91] mt-0.5">
-                NISN disimpan sebagai teks utuh (angka nol di awal seperti 0081234567 terjaga). Akun langsung bisa login dengan Username &amp; Password.
+                Validasi duplikasi NISN, kolom wajib, format WhatsApp (628xxx), dan otomatis mengisi Password_Awal = NISN (bcrypt hash) bila kosong.
               </p>
             </div>
 
@@ -964,13 +913,13 @@ export default function ExcelImportSection({
               </span>
               {invalidStudentCount > 0 && (
                 <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                  {invalidStudentCount} Baris Error
+                  {invalidStudentCount} Baris Gagal
                 </span>
               )}
               <button
                 type="button"
                 onClick={handleClear}
-                className="p-1.5 rounded-lg text-[#A89F91] hover:text-[#F4E8C1] hover:bg-white/5"
+                className="p-1.5 rounded-lg text-[#A89F91] hover:text-[#F4E8C1] hover:bg-white/5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -983,12 +932,13 @@ export default function ExcelImportSection({
                 <tr>
                   <th className="py-2.5 px-3">Baris</th>
                   <th className="py-2.5 px-3">Validasi</th>
-                  <th className="py-2.5 px-3">NISN (Teks)</th>
-                  <th className="py-2.5 px-3">Nama Siswa</th>
-                  <th className="py-2.5 px-3">Username</th>
-                  <th className="py-2.5 px-3">Jenjang &amp; Kelas</th>
-                  <th className="py-2.5 px-3">Jurusan</th>
-                  <th className="py-2.5 px-3">Keterangan Validasi</th>
+                  <th className="py-2.5 px-3">NISN</th>
+                  <th className="py-2.5 px-3">Nama Lengkap</th>
+                  <th className="py-2.5 px-3">L/P</th>
+                  <th className="py-2.5 px-3">Kelas</th>
+                  <th className="py-2.5 px-3">WhatsApp</th>
+                  <th className="py-2.5 px-3">Password Awal</th>
+                  <th className="py-2.5 px-3">Keterangan</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
@@ -999,7 +949,7 @@ export default function ExcelImportSection({
                       row.isValid ? 'hover:bg-white/5' : 'bg-rose-950/20'
                     }`}
                   >
-                    <td className="py-2.5 px-3 text-[#A89F91]">#{row.rowNumber}</td>
+                    <td className="py-2.5 px-3 text-[#A89F91] font-mono">#{row.rowNumber}</td>
                     <td className="py-2.5 px-3">
                       {row.isValid ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
@@ -1007,27 +957,43 @@ export default function ExcelImportSection({
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                          Error
+                          Gagal
                         </span>
                       )}
                     </td>
                     <td className="py-2.5 px-3 font-mono font-bold text-emerald-300">
                       {row.nisn || '-'}
                     </td>
-                    <td className="py-2.5 px-3 font-semibold text-[#F4E8C1]">{row.name}</td>
-                    <td className="py-2.5 px-3 font-mono text-[#D4AF37]">@{row.username}</td>
                     <td className="py-2.5 px-3">
-                      {row.jenjang} • Kelas {row.kelas}
+                      <span className="font-semibold text-[#F4E8C1] block">{row.name}</span>
+                      {row.email && (
+                        <span className="text-[10px] text-[#A89F91]">{row.email}</span>
+                      )}
                     </td>
-                    <td className="py-2.5 px-3 text-sky-300">{row.jurusan}</td>
+                    <td className="py-2.5 px-3 font-mono text-[#C8BFA9]">
+                      {row.jenis_kelamin || '-'}
+                    </td>
+                    <td className="py-2.5 px-3 text-[#F4E8C1]">{row.classLabel}</td>
+                    <td className="py-2.5 px-3 font-mono text-emerald-300">
+                      {row.phone || '-'}
+                    </td>
+                    <td className="py-2.5 px-3 text-[11px]">
+                      {row.passwordUsedDefault ? (
+                        <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 font-mono">
+                          Otomatis (NISN)
+                        </span>
+                      ) : (
+                        <span className="text-[#C8BFA9]">Kustom (di-hash)</span>
+                      )}
+                    </td>
                     <td className="py-2.5 px-3">
                       {row.isValid ? (
                         <span className="text-emerald-400 text-[11px]">
-                          Siap di-import &amp; aktif untuk scan NISN
+                          Siap di-import &amp; login NISN/Username
                         </span>
                       ) : (
                         <span className="text-rose-300 text-[11px]">
-                          {row.errors.join(', ')}
+                          {row.errors.join('; ')}
                         </span>
                       )}
                     </td>
@@ -1039,21 +1005,25 @@ export default function ExcelImportSection({
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
             <p className="text-xs text-[#A89F91]">
-              Hanya baris berstatus <strong>Valid ({validStudentCount} siswa)</strong> yang akan disimpan ke database anggota perpustakaan.
+              Hanya baris valid (<strong>{validStudentCount} siswa</strong>) yang akan disimpan ke PostgreSQL. Baris gagal ({invalidStudentCount}) akan ditampilkan di laporan detail.
             </p>
 
             <button
               type="button"
-              disabled={isProcessing || validStudentCount === 0}
+              disabled={isProcessing || isSubmittingStudents || validStudentCount === 0}
               onClick={handleConfirmStudentImport}
               className={`px-6 py-3 rounded-xl font-cinzel font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl transition-all ${
-                validStudentCount > 0
-                  ? 'bg-gradient-to-r from-emerald-500 to-amber-500 text-[#12100E] hover:brightness-110'
+                validStudentCount > 0 && !isSubmittingStudents
+                  ? 'bg-gradient-to-r from-emerald-500 to-amber-500 text-[#12100E] hover:brightness-110 cursor-pointer'
                   : 'bg-white/10 text-[#A89F91] cursor-not-allowed'
               }`}
             >
-              <Database className="w-4 h-4" />
-              <span>Simpan {validStudentCount} Akun Siswa (NISN) ke Database</span>
+              <Database className={`w-4 h-4 ${isSubmittingStudents ? 'animate-spin' : ''}`} />
+              <span>
+                {isSubmittingStudents
+                  ? 'Menyimpan & Hashing Password...'
+                  : `Import ${validStudentCount} Data Siswa ke Database`}
+              </span>
             </button>
           </div>
         </section>

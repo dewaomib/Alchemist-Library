@@ -15,29 +15,34 @@ enum Role {
 }
 
 model User {
-  id          String       @id @default(cuid())
-  username    String       @unique
-  password    String
-  role        Role         @default(SISWA)
-  nama        String
-  nisn        String?      @unique
-  jenjang     String?
-  kelas       String?
-  jurusan     String?
-  kelas_label String?
-  guild_id    String?      @unique
-  title       String?
-  phone       String?
-  xp          Int          @default(0)
-  level       Int          @default(1)
-  streak_days Int          @default(1)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  id            String       @id @default(cuid())
+  username      String       @unique
+  password      String
+  role          Role         @default(SISWA)
+  nama          String
+  nisn          String?      @unique
+  jenis_kelamin String?
+  email         String?
+  avatar_url    String?
+  jenjang       String?
+  kelas         String?
+  jurusan       String?
+  kelas_label   String?
+  guild_id      String?      @unique
+  title         String?
+  phone         String?
+  xp            Int          @default(0)
+  level         Int          @default(1)
+  streak_days   Int          @default(1)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
 
-  loans        Loan[]
-  reading_logs ReadingLog[]
-  bookmarks    Bookmark[]
-  reviews      Review[]
+  loans                  Loan[]
+  reading_logs           ReadingLog[]
+  bookmarks              Bookmark[]
+  reviews                Review[]
+  visitor_logs           VisitorLog[]
+  clearance_certificates ClearanceCertificate[]
 
   @@index([role])
   @@index([jenjang, kelas, jurusan])
@@ -95,6 +100,8 @@ model Loan {
   tanggal_disetujui DateTime?
   jatuh_tempo       DateTime?
   tanggal_kembali   DateTime?
+  denda_nominal     Int       @default(0)
+  denda_lunas       Boolean   @default(true)
   catatan           String?
   alasan_tolak      String?
   metode_transaksi  String    @default("CATALOG")
@@ -166,4 +173,87 @@ model Review {
 
   @@index([bookId])
   @@index([userId])
+}
+
+model VisitorLog {
+  id                  String   @id @default(cuid())
+  userId              String?
+  nama_pengunjung     String
+  nisn_atau_id        String?
+  kategori_pengunjung String   @default("SISWA")
+  jenjang             String?
+  kelas               String?
+  kelas_label         String?
+  tujuan              String
+  catatan             String?
+  metode_checkin      String   @default("MANUAL")
+  waktu_kunjungan     DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([waktu_kunjungan])
+  @@index([userId])
+  @@index([kategori_pengunjung])
+  @@index([kelas_label])
+}
+
+model ClearanceCertificate {
+  id               String   @id @default(cuid())
+  userId           String
+  nomor_surat      String   @unique
+  kode_verifikasi  String   @unique
+  nama_siswa       String
+  nisn             String?
+  kelas_label      String?
+  tanggal_terbit   DateTime @default(now())
+  diterbitkan_oleh String?
+  catatan          String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tanggal_terbit])
+}
+
+model SchoolSetting {
+  id                       Int      @id @default(1)
+  nama_instansi_induk      String   @default("YAYASAN PENDIDIKAN NUSANTARA")
+  nama_sekolah             String   @default("SMA / SMK NUSANTARA")
+  npsn                     String   @default("20260001")
+  nama_perpustakaan        String   @default("PERPUSTAKAAN SEKOLAH")
+  alamat_lengkap           String   @default("Jl. Pendidikan Nusantara No. 45")
+  kota_kabupaten           String   @default("Kota Nusantara")
+  provinsi                 String   @default("Jawa Barat")
+  kode_pos                 String   @default("16910")
+  telepon                  String   @default("(021) 555-0192")
+  email_sekolah            String   @default("perpustakaan@smanusantara.sch.id")
+  website                  String   @default("https://smanusantara.sch.id")
+  logo_sekolah             String?  @db.Text
+  logo_instansi            String?  @db.Text
+  nama_kepala_perpustakaan String   @default("Drs. Hendra Wijaya, M.Pd.")
+  nip_kepala_perpustakaan  String   @default("NIP. 19780415 200501 1 008")
+  ttd_kepala_perpustakaan  String?  @db.Text
+  stempel_perpustakaan     String?  @db.Text
+  warna_tema_kta           String   @default("#1E3A8A")
+  masa_berlaku_kta         String   @default("Selama Menjadi Siswa Aktif")
+  updatedBy                String?
+  createdAt                DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt                DateTime @updatedAt @db.Timestamptz(6)
+
+  @@map("school_settings")
+}
+
+model SystemAuditLog {
+  id            Int      @id @default(autoincrement())
+  action        String
+  actorId       String?
+  actorUsername String
+  actorName     String
+  summary       String
+  details       Json?
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([action])
+  @@index([createdAt])
+  @@map("system_audit_logs")
 }

@@ -110,10 +110,41 @@ export const api = {
       method: 'POST',
       body: user
     }),
-  bulkImportUsers: (users) =>
+  updateUser: (userId, payload) =>
+    apiRequest(`/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: payload
+    }),
+  bulkImportUsers: (users, options = {}) =>
     apiRequest('/users/bulk', {
       method: 'POST',
-      body: { users }
+      body: {
+        users,
+        allowUpdateExisting: Boolean(options.allowUpdateExisting)
+      }
+    }),
+  resetMemberPasswords: (payload) =>
+    apiRequest('/users/reset-password', {
+      method: 'POST',
+      body: payload
+    }),
+
+  // Pengaturan Identitas & Kop Surat Sekolah Dinamis
+  getSchoolSettings: () => apiRequest('/school-settings'),
+  updateSchoolSettings: (payload) =>
+    apiRequest('/school-settings', {
+      method: 'PUT',
+      body: payload
+    }),
+
+  // Pemeliharaan Sistem, Backup, Factory Reset Terproteksi & Audit Log (Khusus Admin)
+  getSystemSummary: () => apiRequest('/admin/system-summary'),
+  getSystemAuditLogs: () => apiRequest('/admin/audit-logs'),
+  downloadSystemBackup: () => apiRequest('/admin/backup'),
+  runFactoryReset: (payload) =>
+    apiRequest('/admin/factory-reset', {
+      method: 'POST',
+      body: payload
     }),
 
   getLoans: () => apiRequest('/loans'),
@@ -134,8 +165,47 @@ export const api = {
       method: 'PATCH',
       body: { reason }
     }),
-  returnLoan: (loanId) =>
-    apiRequest(`/loans/${encodeURIComponent(loanId)}/return`, { method: 'PATCH' }),
+  returnLoan: (loanId, payload = {}) =>
+    apiRequest(`/loans/${encodeURIComponent(loanId)}/return`, {
+      method: 'PATCH',
+      body: payload
+    }),
+  payLoanFine: (loanId) =>
+    apiRequest(`/loans/${encodeURIComponent(loanId)}/pay-fine`, { method: 'PATCH' }),
+
+  // Buku Tamu / Presensi Pengunjung
+  lookupVisitorMembers: (q) =>
+    apiRequest(`/visitors/lookup?q=${encodeURIComponent(String(q || ''))}`),
+  getVisitorTodaySummary: () => apiRequest('/visitors/today-summary'),
+  checkInVisitor: (payload) =>
+    apiRequest('/visitors/check-in', {
+      method: 'POST',
+      body: payload
+    }),
+  getVisitors: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v != null && v !== '' && v !== 'ALL' && v !== 'Semua') {
+        query.set(k, String(v));
+      }
+    });
+    const qs = query.toString();
+    return apiRequest(`/visitors${qs ? `?${qs}` : ''}`);
+  },
+
+  // Surat Bebas Pustaka
+  getClearanceStatus: (userId = '') =>
+    apiRequest(
+      userId ? `/clearance/status?userId=${encodeURIComponent(userId)}` : '/clearance/status'
+    ),
+  getClearanceMembers: () => apiRequest('/clearance/members'),
+  issueClearanceCertificate: (payload = {}) =>
+    apiRequest('/clearance/issue', {
+      method: 'POST',
+      body: payload
+    }),
+  verifyClearanceCertificate: (code) =>
+    apiRequest(`/clearance/verify/${encodeURIComponent(String(code || '').trim())}`),
 
   getReadingLogs: () => apiRequest('/reading-logs'),
   createReadingLog: (payload) =>

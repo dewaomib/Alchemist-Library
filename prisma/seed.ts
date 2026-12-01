@@ -272,6 +272,30 @@ async function main() {
     });
   }
 
+  // 7. Seed default singleton SchoolSetting (id: 1)
+  await prisma.schoolSetting.upsert({
+    where: { id: 1 },
+    update: {},
+    create: {
+      id: 1,
+      nama_instansi_induk: 'YAYASAN PENDIDIKAN NUSANTARA',
+      nama_sekolah: 'SMA / SMK NUSANTARA',
+      npsn: '20260001',
+      nama_perpustakaan: 'PERPUSTAKAAN SEKOLAH',
+      alamat_lengkap: 'Jl. Pendidikan Nusantara No. 45',
+      kota_kabupaten: 'Kota Nusantara',
+      provinsi: 'Jawa Barat',
+      kode_pos: '16910',
+      telepon: '(021) 555-0192',
+      email_sekolah: 'perpustakaan@smanusantara.sch.id',
+      website: 'https://smanusantara.sch.id',
+      nama_kepala_perpustakaan: 'Drs. Hendra Wijaya, M.Pd.',
+      nip_kepala_perpustakaan: 'NIP. 19780415 200501 1 008',
+      warna_tema_kta: '#1E3A8A',
+      masa_berlaku_kta: 'Selama Menjadi Siswa Aktif'
+    }
+  });
+
   console.log('Seed PostgreSQL selesai:');
   console.log(`- Total Users: ${await prisma.user.count()}`);
   console.log(`- Total Books: ${await prisma.book.count()}`);

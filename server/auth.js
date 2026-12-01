@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { SignJWT, jwtVerify } from 'jose';
 import prisma from './prisma.js';
+import { normalizeWhatsAppPhone } from '../src/services/whatsappService.js';
 
 export const SESSION_COOKIE_NAME = 'alchemist_session';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 hari
@@ -92,6 +93,9 @@ export function serializeUser(user) {
     name: user.nama,
     nama: user.nama,
     nisn: user.nisn || null,
+    jenis_kelamin: user.jenis_kelamin || '',
+    email: user.email || '',
+    avatarUrl: user.avatar_url || '',
     jenjang: user.jenjang || (uiRole === 'siswa' ? 'SMK' : null),
     kelas: user.kelas || null,
     level: user.kelas || (uiRole === 'guru' ? 'Guru' : uiRole === 'admin' ? 'Admin' : '10'),
@@ -110,7 +114,7 @@ export function serializeUser(user) {
           : 'Apprentice Scholar'),
     avatar: uiRole === 'admin' ? '👑' : uiRole === 'guru' ? '📜' : '⚔️',
     color: uiRole === 'admin' ? '#D4AF37' : uiRole === 'guru' ? '#38BDF8' : '#10B981',
-    phone: user.phone || '',
+    phone: normalizeWhatsAppPhone(user.phone || ''),
     xp: Number(user.xp || 0),
     streakDays: Number(user.streak_days || 1),
     createdAt: user.createdAt

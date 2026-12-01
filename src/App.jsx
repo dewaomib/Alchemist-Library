@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from './lib/apiClient';
+import { useSchoolSettings } from './context/SchoolSettingsContext';
 import RoleSwitcherBar, { PRESET_USERS } from './components/RoleSwitcherBar';
 import ThemeToggle from './components/ThemeToggle';
 import GatekeeperAuthModal from './components/GatekeeperAuthModal';
@@ -52,6 +53,8 @@ import ScholarsSanctumView from './components/ScholarsSanctumView';
 import FullScreenPdfViewerModal from './components/FullScreenPdfViewerModal';
 import ReadingLogModal from './components/ReadingLogModal';
 import ClassLeaderboard from './components/ClassLeaderboard';
+import VisitorKioskView from './components/VisitorKioskView';
+import ClearanceVerifyModal from './components/ClearanceVerifyModal';
 import { getDigitalTomeContent } from './data/digitalTomesContent';
 import {
   enrichBook,
@@ -385,8 +388,57 @@ function computeDaysLeft(dueDateStr) {
 }
 
 export default function App() {
+  const { settings: schoolSettings } = useSchoolSettings();
   // Navigation: 'hall' | 'mixer' | 'vault' | 'sanctum' | 'mentor' | 'archivist'
   const [activeTab, setActiveTab] = useState('hall');
+
+  // Public Kiosk Presensi Mode (?mode=kiosk atau /kiosk) & Verifikasi QR Surat Bebas Pustaka (?verify-sbp=CODE)
+  const [isKioskMode, setIsKioskMode] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return (
+      params.get('mode') === 'kiosk' ||
+      /\/kiosk\/?$/i.test(window.location.pathname)
+    );
+  });
+  const [verifySbpCode, setVerifySbpCode] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    return String(params.get('verify-sbp') || '').trim();
+  });
+
+  const openKioskMode = () => {
+    setIsKioskMode(true);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('mode', 'kiosk');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // Abaikan
+    }
+  };
+
+  const closeKioskMode = () => {
+    setIsKioskMode(false);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('mode');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // Abaikan
+    }
+  };
+
+  const closeVerifySbpModal = () => {
+    setVerifySbpCode('');
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('verify-sbp');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // Abaikan
+    }
+  };
 
   // 3-Role Authentication State (Admin, Guru, Siswa) via PostgreSQL HTTP-Only Cookie
   const [currentUser, setCurrentUser] = useState(null);
@@ -542,6 +594,34 @@ export default function App() {
       ),
     [loans, currentUser]
   );
+  const studentAllLoans = useMemo(
+    () => loans.filter((l) => isLoanOwnedByUser(l, currentUser)),
+    [loans, currentUser]
+  );
+
+  const handleUpdateMember = (updatedUser) => {
+    if (!updatedUser?.id) return;
+    setMembers((prev) =>
+      prev.map((m) => (m.id === updatedUser.id ? { ...m, ...updatedUser } : m))
+    );
+    setLoans((prev) =>
+      prev.map((l) =>
+        l.borrowerId === updatedUser.id || l.profileId === updatedUser.id
+          ? { ...l, borrowerPhone: updatedUser.phone || l.borrowerPhone }
+          : l
+      )
+    );
+    setCurrentUser((prev) =>
+      prev && prev.id === updatedUser.id ? { ...prev, ...updatedUser } : prev
+    );
+  };
+
+  const handleLoanFinePaid = (updatedLoan) => {
+    if (!updatedLoan?.id) return;
+    setLoans((prev) =>
+      prev.map((l) => (l.id === updatedLoan.id ? { ...l, ...updatedLoan } : l))
+    );
+  };
   const teacherLoans = useMemo(
     () =>
       loans.filter(
@@ -1102,39 +1182,45 @@ export default function App() {
     }
   };
 
-  const handleImportBulkMembers = async (importedStudents = []) => {
-    if (!Array.isArray(importedStudents) || importedStudents.length === 0) return;
+  const handleImportBulkMembers = async (importedStudents = [], options = {}) => {
+    if (!Array.isArray(importedStudents) || importedStudents.length === 0) return null;
 
     try {
       const res = await api.bulkImportUsers(
         importedStudents.map((s) => ({
+          rowNumber: s.rowNumber,
           username: s.username,
-          password: s.password || 'password123',
-          nama: s.name,
+          password: s.passwordUsedDefault ? '' : s.password || '',
+          nama: s.name || s.nama,
           nisn: s.nisn,
+          jenis_kelamin: s.jenis_kelamin || '',
+          email: s.email || '',
           jenjang: s.jenjang || 'SMK',
           kelas: s.kelas || '10',
           jurusan: s.jurusan || 'Semua Jurusan',
-          className: s.className,
+          className: s.className || s.classLabel,
           cardCode: s.cardCode,
           phone: s.phone
-        }))
+        })),
+        options
       );
       if (Array.isArray(res?.users)) {
         setMembers(res.users);
       }
 
       showToast(
-        'Import Data Siswa (NISN) Berhasil!',
-        `${res?.insertedCount || 0} siswa baru & ${res?.updatedCount || 0} diperbarui ke PostgreSQL (NISN nol depan terjaga).`,
+        'Import Data Siswa (Excel) Selesai!',
+        `${res?.insertedCount || 0} baru • ${res?.updatedCount || 0} diperbarui • ${res?.failedCount || 0} gagal.`,
         'emerald'
       );
+      return res;
     } catch (err) {
       showToast(
         'Gagal Import Data Siswa',
         err?.message || 'Pastikan kolom Excel NISN & Nama terisi benar.',
         'purple'
       );
+      throw err;
     }
   };
 
@@ -2071,6 +2157,15 @@ export default function App() {
 
   const isAdminFullscreen = activeTab === 'archivist';
 
+  if (isKioskMode) {
+    return (
+      <>
+        <VisitorKioskView onExit={closeKioskMode} />
+        <ClearanceVerifyModal code={verifySbpCode} onClose={closeVerifySbpModal} />
+      </>
+    );
+  }
+
   return (
     <div
       className="min-h-screen flex flex-col selection:bg-amber-500/30 selection:text-amber-200"
@@ -2155,21 +2250,32 @@ export default function App() {
                   onClick={() => setActiveTab(currentUser?.role === 'admin' ? 'archivist' : 'hall')}
                   className="flex items-center gap-3 text-left group focus:outline-none"
                 >
-                  <div
-                    className="w-11 h-11 rounded-xl flex items-center justify-center border transition-transform duration-300 group-hover:scale-105 shadow-md"
-                    style={{
-                      background: 'var(--theme-brand-icon-bg)',
-                      borderColor: 'var(--theme-border-strong)'
-                    }}
-                  >
-                    <FlaskConical className="w-6 h-6 text-[#D4AF37]" />
-                  </div>
+                  {schoolSettings?.logo_sekolah ? (
+                    <div className="w-11 h-11 rounded-xl bg-white p-1 flex items-center justify-center border transition-transform duration-300 group-hover:scale-105 shadow-md overflow-hidden shrink-0">
+                      <img
+                        src={schoolSettings.logo_sekolah}
+                        alt={schoolSettings.nama_sekolah}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      className="w-11 h-11 rounded-xl flex items-center justify-center border transition-transform duration-300 group-hover:scale-105 shadow-md"
+                      style={{
+                        background: 'var(--theme-brand-icon-bg)',
+                        borderColor: 'var(--theme-border-strong)'
+                      }}
+                    >
+                      <FlaskConical className="w-6 h-6 text-[#D4AF37]" />
+                    </div>
+                  )}
                   <div>
                     <span className="font-cinzel font-bold text-base sm:text-lg tracking-wider text-[#F4E8C1] group-hover:text-[#D4AF37] transition-colors block">
                       THE GRAND ALCHEMIST&apos;S ARCHIVE
                     </span>
                     <p className="text-xs text-[#A89F91]">
-                      Pustaka Agung Alkemis • Perpustakaan SMA Nusantara
+                      {schoolSettings?.nama_perpustakaan || 'Pustaka Agung Alkemis'} •{' '}
+                      {schoolSettings?.nama_sekolah || 'Perpustakaan Sekolah'}
                     </p>
                   </div>
                 </button>
@@ -2258,8 +2364,18 @@ export default function App() {
                   })}
                 </nav>
 
-                {/* Theme Toggle + Current Active User Profile Pill */}
+                {/* Theme Toggle + Kiosk Buku Tamu + Current Active User Profile Pill */}
                 <div className="order-3 lg:order-4 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openKioskMode}
+                    className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-cinzel font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition-all flex items-center gap-1.5 cursor-pointer"
+                    title="Buka Kiosk Buku Tamu & Presensi Pengunjung Layar Penuh"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Buku Tamu</span>
+                  </button>
+
                   <ThemeToggle compact />
 
                   {currentUser ? (
@@ -2436,6 +2552,10 @@ export default function App() {
           onClearReviewRating={handleAdminClearReviewRating}
           onResetBookReviews={handleAdminResetBookReviews}
           isModeratingReview={isModeratingReview}
+          onUpdateMember={handleUpdateMember}
+          onLoanFinePaid={handleLoanFinePaid}
+          onOpenKiosk={openKioskMode}
+          onResetCompleted={() => syncDatabaseData(currentUser, true)}
           ingredientsList={INGREDIENTS}
           schoolsList={SCHOOLS_OF_LORE}
         />
@@ -3576,6 +3696,7 @@ export default function App() {
               books={books}
               studentActiveLoans={studentActiveLoans}
               studentPendingLoans={studentPendingLoans}
+              allStudentLoans={studentAllLoans}
               quests={quests}
               badges={badges}
               readingLogs={studentReadingLogs}
@@ -3585,6 +3706,7 @@ export default function App() {
               onInspectBook={(id) => setInspectedBookId(id)}
               onOpenReadingLog={handleOpenReadingLog}
               onBrowseBooks={() => setActiveTab('vault')}
+              onUpdateMember={handleUpdateMember}
             />
           )}
 
@@ -4334,6 +4456,14 @@ export default function App() {
       />
 
       {/* ==========================================
+          MODAL 7: VERIFIKASI QR SURAT BEBAS PUSTAKA
+      ========================================== */}
+      <ClearanceVerifyModal
+        code={verifySbpCode}
+        onClose={closeVerifySbpModal}
+      />
+
+      {/* ==========================================
           FOOTER (NON-ADMIN SHELL)
       ========================================== */}
       {!isAdminFullscreen && (
@@ -4346,10 +4476,11 @@ export default function App() {
         >
           <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
             <p className="font-cinzel text-[#D4AF37]">
-              ✦ The Grand Alchemist&apos;s Archive • Pustaka Agung Alkemis ✦
+              ✦ {schoolSettings?.nama_sekolah || "The Grand Alchemist's Archive"} •{' '}
+              {schoolSettings?.nama_perpustakaan || 'Pustaka Agung Alkemis'} ✦
             </p>
             <p>
-              Platform Perpustakaan Sekolah Tema Alkimia &amp; Fantasi Abad Pertengahan • Sistem 3 Role
+              Platform Perpustakaan Digital Sekolah • Sistem 3 Role (Siswa, Guru, Admin)
             </p>
           </div>
         </footer>

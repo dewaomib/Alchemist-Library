@@ -4,8 +4,19 @@
  * status H-1 / terlambat tidak bergeser satu hari di zona waktu Indonesia.
  */
 
+import {
+  buildLoanReminderTemplate,
+  buildWhatsAppDirectLink,
+  calculateLoanFine,
+  FINE_PER_DAY_RP,
+  formatRupiah,
+  getDueStatusIndicator,
+  normalizeWhatsAppPhone as normalizeWaPhoneCore
+} from '../services/whatsappService.js';
+
 export const LIBRARY_NAME = 'Perpustakaan SMA Nusantara';
 export const LIBRARY_TAGLINE = 'The Grand Alchemist\u2019s Archive';
+export { FINE_PER_DAY_RP, formatRupiah, calculateLoanFine };
 
 export const STUDENT_LOAN_DAYS = 7;
 export const TEACHER_LOAN_DAYS_OPTIONS = [14, 21, 30];
@@ -180,104 +191,7 @@ export function getReturnedLateDays(loan) {
  * slate (selesai).
  */
 export function getLoanTiming(loan, now = new Date()) {
-  const status = String(loan?.status || 'pending').toLowerCase();
-
-  if (status === 'pending') {
-    return {
-      key: 'pending',
-      label: 'Menunggu Persetujuan',
-      shortLabel: 'Menunggu',
-      tone: 'amber',
-      badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-      dotClass: 'bg-amber-400',
-      daysLeft: null,
-      overdueDays: 0,
-      isLate: false
-    };
-  }
-
-  if (status === 'rejected') {
-    return {
-      key: 'rejected',
-      label: 'Ditolak',
-      shortLabel: 'Ditolak',
-      tone: 'rose',
-      badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-      dotClass: 'bg-rose-400',
-      daysLeft: null,
-      overdueDays: 0,
-      isLate: false
-    };
-  }
-
-  if (status === 'returned' || status === 'recalled') {
-    const lateDays = getReturnedLateDays(loan);
-    return {
-      key: lateDays > 0 ? 'returned_late' : 'returned',
-      label:
-        lateDays > 0
-          ? `Dikembalikan \u2022 Telat ${lateDays} hari`
-          : status === 'recalled'
-          ? 'Ditarik Kembali'
-          : 'Sudah Dikembalikan',
-      shortLabel: lateDays > 0 ? `Telat ${lateDays} hari` : 'Selesai',
-      tone: lateDays > 0 ? 'rose' : 'slate',
-      badgeClass:
-        lateDays > 0
-          ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-          : 'bg-slate-500/15 text-slate-300 border-slate-500/40',
-      dotClass: lateDays > 0 ? 'bg-rose-400' : 'bg-slate-400',
-      daysLeft: null,
-      overdueDays: lateDays,
-      isLate: lateDays > 0
-    };
-  }
-
-  // approved / active
-  const due = parseDateValue(loan?.dueDate || loan?.due_date);
-  const today = startOfDay(now);
-  const daysLeft = due ? getDaysBetween(today, due) : Number(loan?.daysLeft ?? 0);
-
-  if (daysLeft < 0) {
-    const overdueDays = Math.abs(daysLeft);
-    return {
-      key: 'overdue',
-      label: `Terlambat ${overdueDays} hari`,
-      shortLabel: `Telat ${overdueDays} hr`,
-      tone: 'rose',
-      badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
-      dotClass: 'bg-rose-400',
-      daysLeft,
-      overdueDays,
-      isLate: true
-    };
-  }
-
-  if (daysLeft <= 1) {
-    return {
-      key: 'due_soon',
-      label: daysLeft === 0 ? 'Jatuh tempo hari ini' : 'H-1 \u2022 Jatuh tempo besok',
-      shortLabel: daysLeft === 0 ? 'Hari ini' : 'H-1',
-      tone: 'amber',
-      badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/50',
-      dotClass: 'bg-amber-400',
-      daysLeft,
-      overdueDays: 0,
-      isLate: false
-    };
-  }
-
-  return {
-    key: 'active',
-    label: `Aktif \u2022 ${daysLeft} hari lagi`,
-    shortLabel: `${daysLeft} hari`,
-    tone: 'emerald',
-    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
-    dotClass: 'bg-emerald-400',
-    daysLeft,
-    overdueDays: 0,
-    isLate: false
-  };
+  return getDueStatusIndicator(loan, now, FINE_PER_DAY_RP);
 }
 
 export function getLoanStatusPriority(loan) {
@@ -290,12 +204,7 @@ export function getLoanStatusPriority(loan) {
 }
 
 export function normalizeWhatsAppPhone(phone) {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('62')) return digits;
-  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
-  if (digits.startsWith('8')) return `62${digits}`;
-  return digits;
+  return normalizeWaPhoneCore(phone);
 }
 
 export function getContactOptions(loan, member) {
@@ -347,61 +256,18 @@ export function buildReminderMessage({
   recipient = 'student',
   libraryName = LIBRARY_NAME
 }) {
-  const timing = getLoanTiming(loan);
-  const dateText = formatDateID(loan?.dueDate || loan?.due_date, 'long');
-  const title = book?.title || loan?.bookTitle || 'Buku Perpustakaan';
-  const code = book?.kodeBuku || book?.kode_buku || book?.isbn || '-';
-  const studentName =
-    member?.name || loan?.borrowerName || loan?.requesterName || 'Peminjam';
-  const className = member?.classLabel || loan?.className || '-';
-
-  let recipientName = studentName;
-  if (recipient === 'guardian') {
-    recipientName = member?.guardianName || loan?.guardianName || 'Bapak/Ibu Wali';
-  } else if (recipient === 'homeroom') {
-    recipientName = member?.homeroomName || loan?.homeroomName || 'Bapak/Ibu Wali Kelas';
-  }
-
-  let statusLine = `Batas pengembalian: *${dateText}*`;
-  if (timing.key === 'overdue') {
-    statusLine = `\u26A0\uFE0F Sudah *TERLAMBAT ${timing.overdueDays} hari* (jatuh tempo ${dateText}).`;
-  } else if (timing.key === 'due_soon') {
-    statusLine =
-      timing.daysLeft === 0
-        ? `\u23F0 Jatuh tempo *HARI INI* (${dateText}).`
-        : `\u23F0 Tinggal *1 hari lagi* (jatuh tempo ${dateText}).`;
-  } else if (timing.key === 'returned') {
-    statusLine = `\u2705 Buku sudah dikembalikan pada ${formatDateID(
-      loan.returnedAt || loan.returned_at
-    )}.`;
-  }
-
-  const greeting = `Halo ${recipientName},`;
-  const body = [
-    `*PENGINGAT PERPUSTAKAAN*`,
+  return buildLoanReminderTemplate({
+    loan,
+    book,
+    member,
+    recipient,
     libraryName,
-    '',
-    greeting,
-    `Kami mengingatkan peminjaman buku berikut:`,
-    '',
-    `\uD83D\uDCDA Judul: *${title}*`,
-    `\uD83D\uDD16 Kode: ${code}`,
-    `\uD83D\uDC64 Peminjam: ${studentName}`,
-    `\uD83C\uDFEB Kelas: ${className}`,
-    '',
-    statusLine,
-    '',
-    'Mohon segera mengembalikan buku ke perpustakaan agar dapat dipinjam oleh siswa lain.',
-    'Terima kasih atas kerja sama Bapak/Ibu. \uD83D\uDE4F'
-  ];
-
-  return body.join('\n');
+    finePerDay: FINE_PER_DAY_RP
+  });
 }
 
 export function buildWhatsAppUrl(phone, message) {
-  const normalized = normalizeWhatsAppPhone(phone);
-  if (!normalized) return '';
-  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
+  return buildWhatsAppDirectLink(phone, message);
 }
 
 export function getClassLevel(className = '') {

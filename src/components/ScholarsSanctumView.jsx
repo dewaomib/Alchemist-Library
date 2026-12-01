@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Shield,
   Award,
@@ -14,7 +14,10 @@ import {
   Feather,
   FileText,
   MessageSquareQuote,
-  Quote
+  Quote,
+  CreditCard,
+  Phone,
+  Save
 } from 'lucide-react';
 import { formatDateID } from '../utils/loanUtils';
 import { getBookCoverVisual } from '../utils/libraryUtils';
@@ -22,6 +25,10 @@ import {
   getReadingLogStatusMeta,
   getReadingLogWordCount
 } from '../utils/readingUtils';
+import MemberKtaCard from './MemberKtaCard';
+import ClearanceStatusCard from './ClearanceStatusCard';
+import { normalizeWhatsAppPhone } from '../services/whatsappService';
+import { api } from '../lib/apiClient';
 
 export default function ScholarsSanctumView({
   currentUser,
@@ -32,6 +39,7 @@ export default function ScholarsSanctumView({
   books,
   studentActiveLoans,
   studentPendingLoans,
+  allStudentLoans = [],
   quests,
   badges,
   readingLogs = [],
@@ -40,8 +48,34 @@ export default function ScholarsSanctumView({
   onOpenReader,
   onInspectBook,
   onOpenReadingLog,
-  onBrowseBooks
+  onBrowseBooks,
+  onUpdateMember
 }) {
+  const [phoneInput, setPhoneInput] = useState(currentUser?.phone || '');
+  const [isSavingPhone, setIsSavingPhone] = useState(false);
+  const [phoneFeedback, setPhoneFeedback] = useState('');
+
+  const handleSaveOwnPhone = async (e) => {
+    e.preventDefault();
+    if (!currentUser?.id) return;
+    const normalized = normalizeWhatsAppPhone(phoneInput);
+    if (!normalized) {
+      setPhoneFeedback('Masukkan nomor WhatsApp valid (contoh: 6281234567890 atau 081234567890).');
+      return;
+    }
+    setIsSavingPhone(true);
+    setPhoneFeedback('');
+    try {
+      const res = await api.updateUser(currentUser.id, { phone: normalized });
+      setPhoneInput(res?.user?.phone || normalized);
+      onUpdateMember?.(res?.user);
+      setPhoneFeedback(`Nomor WhatsApp (+${res?.user?.phone || normalized}) berhasil disimpan.`);
+    } catch (err) {
+      setPhoneFeedback(err?.message || 'Gagal memperbarui nomor WhatsApp.');
+    } finally {
+      setIsSavingPhone(false);
+    }
+  };
   return (
     <div className="space-y-10">
       {/* GUILD MEMBER CARD */}
@@ -123,6 +157,67 @@ export default function ScholarsSanctumView({
               <span className="text-[10px] text-purple-400/80">Transmutations</span>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* SECTION 0: KTA DIGITAL (QR CODE) & SURAT BEBAS PUSTAKA */}
+      <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className="xl:col-span-6 parchment-card rounded-2xl p-6 space-y-4">
+          <div className="border-b border-[#D4AF37]/20 pb-3">
+            <div className="flex items-center gap-2 text-xs text-[#D4AF37] font-cinzel tracking-widest uppercase">
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>KARTU TANDA ANGGOTA DIGITAL</span>
+            </div>
+            <h2 className="font-cinzel text-lg sm:text-xl font-bold text-[#F4E8C1] mt-0.5">
+              KTA Digital &amp; QR Code Anggota
+            </h2>
+            <p className="text-xs text-[#A89F91] mt-0.5">
+              Simpan KTA ke HP Anda (PNG/PDF) untuk check-in cepat di Kiosk Presensi dan peminjaman fisik.
+            </p>
+          </div>
+
+          <MemberKtaCard member={currentUser} showActions />
+
+          {/* Pengaturan Nomor WhatsApp Siswa untuk Pengingat Jatuh Tempo */}
+          <form
+            onSubmit={handleSaveOwnPhone}
+            className="pt-3 border-t border-[#D4AF37]/15 space-y-2"
+          >
+            <label className="block text-[11px] font-cinzel text-[#D4AF37]">
+              NOMOR WHATSAPP AKTIF (UNTUK PENGINGAT JATUH TEMPO):
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Phone className="w-3.5 h-3.5 text-[#25D366] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="tel"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  placeholder="Contoh: 6281234567890 atau 081234567890"
+                  className="w-full pl-8 pr-3 py-2 rounded-xl text-xs font-mono bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#25D366]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingPhone}
+                className="px-4 py-2 rounded-xl text-xs font-cinzel font-bold bg-[#25D366]/15 text-[#25D366] border border-[#25D366]/40 hover:bg-[#25D366]/25 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSavingPhone ? 'Menyimpan...' : 'Simpan No. WA'}</span>
+              </button>
+            </div>
+            {phoneFeedback && (
+              <p className="text-[11px] text-emerald-400">{phoneFeedback}</p>
+            )}
+          </form>
+        </div>
+
+        <div className="xl:col-span-6">
+          <ClearanceStatusCard
+            member={currentUser}
+            fallbackLoans={allStudentLoans}
+            refreshTrigger={studentActiveLoans.length + studentPendingLoans.length + allStudentLoans.length}
+          />
         </div>
       </section>
 
@@ -246,9 +341,8 @@ export default function ScholarsSanctumView({
                           const visual = getBookCoverVisual(book);
                           return (
                             <div
-                              className={`book-cover-art w-14 h-20 rounded-xl bg-gradient-to-br ${
-                                book?.coverGradient || visual.coverGradient
-                              } border border-[#D4AF37]/50 p-1.5 flex flex-col justify-between shrink-0 shadow-md relative overflow-hidden`}
+                              className={`book-cover-art w-14 h-20 rounded-xl bg-gradient-to-br ${book?.coverGradient || visual.coverGradient
+                                } border border-[#D4AF37]/50 p-1.5 flex flex-col justify-between shrink-0 shadow-md relative overflow-hidden`}
                               style={{ background: book?.coverGradientStyle || visual.gradient }}
                             >
                               <span className="book-cover-header text-[9px] text-[#D4AF37] relative z-10 pl-0.5">✦</span>

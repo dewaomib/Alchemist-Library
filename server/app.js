@@ -1,5 +1,9 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { Role } from '@prisma/client';
 import prisma from './prisma.js';
@@ -30,11 +34,144 @@ import {
   toISODate
 } from '../src/utils/loanUtils.js';
 import {
+  calculateLoanFine,
+  FINE_PER_DAY_RP,
+  normalizeWhatsAppPhone
+} from '../src/services/whatsappService.js';
+import { extractMemberCodeFromScan } from '../src/utils/ktaUtils.js';
+import { buildVisitorAnalytics } from '../src/utils/visitorUtils.js';
+import {
+  evaluateMemberClearance,
+  formatClearanceLetterNumber
+} from '../src/utils/clearanceUtils.js';
+import {
   buildClassLeaderboard,
   countWords,
   MIN_SUMMARY_WORDS
 } from '../src/utils/readingUtils.js';
 import { getDigitalTomeContent } from '../src/data/digitalTomesContent.js';
+import {
+  DEFAULT_SCHOOL_SETTINGS,
+  normalizeHexColor,
+  normalizeSchoolSettings,
+  validateImageDataUrl
+} from '../src/utils/schoolSettingsUtils.js';
+import {
+  generateReadablePassword,
+  resolveDefaultMemberPassword
+} from '../src/utils/passwordUtils.js';
+import {
+  normalizeStudentGender,
+  parseStudentClassDescriptor,
+  validateEmailOptional,
+  validateWhatsAppOptional
+} from '../src/utils/studentExcelUtils.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT_DIR = path.resolve(__dirname, '..');
+const UPLOADS_ROOT_DIR = path.join(PROJECT_ROOT_DIR, 'uploads');
+
+const FACTORY_RESET_CONFIRM_PHRASE = 'RESET DATA PERPUSTAKAAN';
+
+async function recordAuditLog(db, actor, action, summary, details = null) {
+  try {
+    return await db.systemAuditLog.create({
+      data: {
+        action: String(action || 'SYSTEM_EVENT'),
+        actorId: actor?.id || null,
+        actorUsername: String(actor?.username || 'system'),
+        actorName: String(actor?.nama || actor?.name || 'Administrator'),
+        summary: String(summary || ''),
+        details: details || undefined
+      }
+    });
+  } catch (err) {
+    console.error('[AuditLog Warning]', err?.message || err);
+    return null;
+  }
+}
+
+async function getOrCreateSchoolSettings(db = prisma) {
+  try {
+    let record = await db.schoolSetting.findUnique({ where: { id: 1 } });
+    if (!record) {
+      record = await db.schoolSetting.upsert({
+        where: { id: 1 },
+        update: {},
+        create: { id: 1 }
+      });
+    }
+    return normalizeSchoolSettings(record);
+  } catch (err) {
+    console.error('[SchoolSettings Fallback]', err?.message || err);
+    return normalizeSchoolSettings(DEFAULT_SCHOOL_SETTINGS);
+  }
+}
+
+function isLocalUploadPath(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s || /^data:/i.test(s) || /^https?:\/\//i.test(s)) return false;
+  return s.startsWith('/uploads/') || s.startsWith('uploads/');
+}
+
+async function cleanupOrphanUploadFiles(candidatePaths = [], protectedPaths = []) {
+  const protectedSet = new Set(
+    protectedPaths
+      .filter(isLocalUploadPath)
+      .map((p) => path.resolve(PROJECT_ROOT_DIR, p.replace(/^\/+/, '')))
+  );
+  const uniqueTargets = new Set(
+    candidatePaths
+      .filter(isLocalUploadPath)
+      .map((p) => path.resolve(PROJECT_ROOT_DIR, p.replace(/^\/+/, '')))
+  );
+
+  let removedCount = 0;
+  for (const absPath of uniqueTargets) {
+    if (!absPath.startsWith(UPLOADS_ROOT_DIR + path.sep)) continue;
+    if (protectedSet.has(absPath)) continue;
+    try {
+      await fs.unlink(absPath);
+      removedCount += 1;
+    } catch {
+      // Abaikan jika file sudah tidak ada di disk (misal deployment serverless)
+    }
+  }
+  return removedCount;
+}
+
+async function resetTableSequencesTx(tx, tableNames = []) {
+  const resetSequences = [];
+  for (const tableName of tableNames) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tableName)) continue;
+    try {
+      const seqRows = await tx.$queryRawUnsafe(
+        `
+        SELECT pg_get_serial_sequence(quote_ident(n.nspname) || '.' || quote_ident(c.relname), a.attname) AS seq_name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = c.oid
+        WHERE n.nspname = 'public'
+          AND c.relname = $1
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+          AND pg_get_serial_sequence(quote_ident(n.nspname) || '.' || quote_ident(c.relname), a.attname) IS NOT NULL
+        `,
+        tableName
+      );
+      for (const row of seqRows || []) {
+        if (row?.seq_name) {
+          await tx.$executeRawUnsafe(`SELECT setval($1::regclass, 1, false)`, row.seq_name);
+          resetSequences.push(row.seq_name);
+        }
+      }
+    } catch (seqErr) {
+      console.warn(`[Sequence Reset Skip ${tableName}]`, seqErr?.message || seqErr);
+    }
+  }
+  return resetSequences;
+}
 
 const VISUAL_BY_CATEGORY = {
   'Bards Tales': {
@@ -268,6 +405,10 @@ function serializeLoan(loan) {
     notes: loan.catatan || '',
     rejectionReason: loan.alasan_tolak || '',
     returnedAt: loan.tanggal_kembali ? toISODate(loan.tanggal_kembali) : null,
+    fineAmount: Number(loan.denda_nominal || 0),
+    denda_nominal: Number(loan.denda_nominal || 0),
+    finePaid: loan.denda_lunas !== undefined ? Boolean(loan.denda_lunas) : true,
+    denda_lunas: loan.denda_lunas !== undefined ? Boolean(loan.denda_lunas) : true,
     transactionMethod: loan.metode_transaksi || 'CATALOG',
     createdAt: loan.createdAt
   };
@@ -358,22 +499,28 @@ function buildApiRouter() {
 
     if (!cleanUsername || !password) {
       return res.status(400).json({
-        error: 'Username dan password wajib diisi.'
+        error: 'Username / NISN dan password wajib diisi.'
       });
     }
 
+    const normalizedNisn = normalizeNisn(cleanUsername);
     const user = await prisma.user.findFirst({
       where: {
-        username: {
-          equals: cleanUsername,
-          mode: 'insensitive'
-        }
+        OR: [
+          {
+            username: {
+              equals: cleanUsername,
+              mode: 'insensitive'
+            }
+          },
+          ...(normalizedNisn ? [{ nisn: { equals: normalizedNisn } }] : [])
+        ]
       }
     });
 
     if (!user) {
       return res.status(401).json({
-        error: 'Username tidak terdaftar di database perpustakaan.'
+        error: 'Username atau NISN tidak terdaftar di database perpustakaan.'
       });
     }
 
@@ -463,7 +610,7 @@ function buildApiRouter() {
         kelas_label: kelasLabel,
         guild_id: cardCode,
         title: `Siswa ${kelasLabel}`,
-        phone: String(req.body?.phone || '').trim() || null
+        phone: normalizeWhatsAppPhone(req.body?.phone || '') || null
       }
     });
 
@@ -790,6 +937,12 @@ function buildApiRouter() {
       body.cardCode ||
       (rawNisn ? `ARC-${rawNisn.slice(-6)}` : `ARC-${Math.floor(100000 + Math.random() * 899999)}`);
 
+    const genderCheck = normalizeStudentGender(body.jenis_kelamin || body.gender || '');
+    const emailCheck = validateEmailOptional(body.email || '');
+    if (!emailCheck.valid) {
+      return res.status(400).json({ error: emailCheck.error });
+    }
+
     const created = await prisma.user.create({
       data: {
         username: rawUsername,
@@ -797,20 +950,194 @@ function buildApiRouter() {
         role: roleEnum,
         nama,
         nisn: rawNisn || null,
+        jenis_kelamin: genderCheck.value || null,
+        email: emailCheck.email || null,
         jenjang,
         kelas,
         jurusan,
         kelas_label: kelasLabel,
         guild_id: cardCode,
-        phone: String(body.phone || '').trim() || null
+        phone: normalizeWhatsAppPhone(body.phone || '') || null
       }
     });
 
     res.status(201).json({ user: serializeUser(created) });
   });
 
+  router.patch('/users/:id', requireAuth, async (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const isAdmin = req.user.role === Role.ADMIN;
+    if (!isAdmin && req.user.id !== targetId) {
+      return res.status(403).json({
+        error: 'Anda hanya dapat memperbarui profil milik sendiri.'
+      });
+    }
+
+    const existing = await prisma.user.findUnique({ where: { id: targetId } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Anggota tidak ditemukan.' });
+    }
+
+    const body = req.body || {};
+    const updateData = {};
+
+    if (body.phone !== undefined) {
+      const normalized = normalizeWhatsAppPhone(body.phone);
+      updateData.phone = normalized || null;
+    }
+
+    if (isAdmin) {
+      if (body.nama !== undefined || body.name !== undefined) {
+        const nextName = String(body.nama ?? body.name ?? '').trim();
+        if (nextName) updateData.nama = nextName;
+      }
+      if (body.nisn !== undefined) {
+        const nextNisn = normalizeNisn(body.nisn);
+        updateData.nisn = nextNisn || null;
+      }
+      if (body.jenis_kelamin !== undefined) {
+        const g = normalizeStudentGender(body.jenis_kelamin);
+        if (!g.valid) {
+          return res.status(400).json({ error: 'Jenis kelamin harus L atau P.' });
+        }
+        updateData.jenis_kelamin = g.value || null;
+      }
+      if (body.email !== undefined) {
+        const em = validateEmailOptional(body.email);
+        if (!em.valid) return res.status(400).json({ error: em.error });
+        updateData.email = em.email || null;
+      }
+      if (body.jenjang !== undefined) updateData.jenjang = String(body.jenjang).trim();
+      if (body.kelas !== undefined) updateData.kelas = String(body.kelas).trim();
+      if (body.jurusan !== undefined) updateData.jurusan = String(body.jurusan).trim();
+      if (body.jenjang !== undefined || body.kelas !== undefined || body.jurusan !== undefined) {
+        const j = updateData.jenjang ?? existing.jenjang ?? 'SMK';
+        const k = updateData.kelas ?? existing.kelas ?? '10';
+        const jur = updateData.jurusan ?? existing.jurusan ?? 'Semua Jurusan';
+        const suffix = j === 'SMK' && jur && jur !== 'Semua Jurusan' ? ` ${jur}` : '';
+        updateData.kelas_label = `${j} Kelas ${k}${suffix}`;
+      }
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: existing.id },
+      data: updateData
+    });
+
+    return res.json({ user: serializeUser(updated) });
+  });
+
+  // Reset Password Siswa / Anggota oleh Admin (Satuan maupun Massal)
+  router.post('/users/reset-password', requireRoles('ADMIN'), async (req, res) => {
+    const body = req.body || {};
+    const rawIds = Array.isArray(body.userIds)
+      ? body.userIds
+      : body.userId
+        ? [body.userId]
+        : [];
+    const userIds = [...new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean))];
+    const mode = String(body.mode || 'default').toLowerCase(); // 'default' | 'custom' | 'random'
+    const customPassword = String(body.customPassword || '').trim();
+    const uniqueRandomPerUser = body.uniqueRandomPerUser !== false;
+
+    if (userIds.length === 0) {
+      return res.status(400).json({ error: 'Pilih minimal satu anggota untuk direset password-nya.' });
+    }
+
+    if (!['default', 'custom', 'random'].includes(mode)) {
+      return res.status(400).json({ error: 'Mode reset password tidak valid.' });
+    }
+
+    if (mode === 'custom' && customPassword.length < 6) {
+      return res.status(400).json({
+        error: 'Password baru manual wajib memiliki minimal 6 karakter.'
+      });
+    }
+
+    const targets = await prisma.user.findMany({
+      where: { id: { in: userIds } }
+    });
+
+    if (targets.length === 0) {
+      return res.status(404).json({ error: 'Data anggota tidak ditemukan di database.' });
+    }
+
+    const adminTargets = targets.filter((u) => u.role === Role.ADMIN);
+    if (adminTargets.length > 0) {
+      return res.status(403).json({
+        error: 'Akun ber-role ADMIN tidak dapat direset melalui utilitas Reset Password Siswa.'
+      });
+    }
+
+    // Siapkan password & hash di luar transaksi agar koneksi DB tidak terkunci selama hashing bcrypt
+    const sharedRandom = mode === 'random' && !uniqueRandomPerUser ? generateReadablePassword(8) : '';
+    const prepared = [];
+
+    for (const target of targets) {
+      let plainNewPassword = '';
+      if (mode === 'default') {
+        plainNewPassword = resolveDefaultMemberPassword(target);
+      } else if (mode === 'custom') {
+        plainNewPassword = customPassword;
+      } else {
+        plainNewPassword = uniqueRandomPerUser ? generateReadablePassword(8) : sharedRandom;
+      }
+
+      const passwordHash = await hashPassword(plainNewPassword);
+      prepared.push({
+        target,
+        plainNewPassword,
+        passwordHash
+      });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      for (const item of prepared) {
+        await tx.user.update({
+          where: { id: item.target.id },
+          data: { password: item.passwordHash }
+        });
+      }
+
+      await recordAuditLog(
+        tx,
+        req.user,
+        'RESET_MEMBER_PASSWORD',
+        `Admin mereset password ${prepared.length} akun anggota (mode: ${mode}).`,
+        {
+          mode,
+          count: prepared.length,
+          usernames: prepared.map((p) => p.target.username).slice(0, 50)
+        }
+      );
+    });
+
+    const results = prepared.map(({ target, plainNewPassword }) => {
+      const serialized = serializeUser(target);
+      return {
+        id: serialized.id,
+        nama: serialized.nama,
+        name: serialized.name,
+        username: serialized.username,
+        nisn: serialized.nisn || '-',
+        className: serialized.className,
+        role: serialized.role,
+        newPassword: plainNewPassword
+      };
+    });
+
+    return res.json({
+      ok: true,
+      mode,
+      count: results.length,
+      results
+    });
+  });
+
   router.post('/users/bulk', requireRoles('ADMIN'), async (req, res) => {
     const incoming = Array.isArray(req.body?.users) ? req.body.users : [];
+    const allowUpdateExisting = Boolean(req.body?.allowUpdateExisting);
+
     if (incoming.length === 0) {
       return res.status(400).json({ error: 'Data anggota Excel kosong.' });
     }
@@ -818,29 +1145,93 @@ function buildApiRouter() {
     let insertedCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
+    const failedRows = [];
 
-    for (const row of incoming) {
-      const nama = String(row.nama || row.name || '').trim();
-      const rawNisn = normalizeNisn(row.nisn || '');
-      const rawUsername = String(
-        row.username ||
-          (rawNisn ? `siswa.${rawNisn}` : nama.toLowerCase().replace(/[^a-z0-9]+/g, '.'))
-      )
+    const seenNisnInReq = new Set();
+    const seenUsernameInReq = new Set();
+
+    for (let idx = 0; idx < incoming.length; idx += 1) {
+      const row = incoming[idx] || {};
+      const rowNumber = Number(row.rowNumber || idx + 2);
+      const reasons = [];
+
+      const nama = String(row.nama || row.name || row.Nama_Lengkap || '').trim();
+      const rawNisnInput = String(row.nisn ?? row.NISN ?? '').trim();
+      const rawNisn = normalizeNisn(rawNisnInput);
+      const rawKelasInput = String(row.className || row.classLabel || row.Kelas || row.kelas || '').trim();
+
+      if (!rawNisnInput) {
+        reasons.push('NISN kosong');
+      } else if (/e[+-]?\d+/i.test(rawNisnInput)) {
+        reasons.push('Format NISN ilmiah Excel (bukan Text)');
+      } else if (!/^\d{5,15}$/.test(rawNisn)) {
+        reasons.push('NISN harus 5-15 digit angka');
+      } else if (seenNisnInReq.has(rawNisn)) {
+        reasons.push(`Duplikasi NISN (${rawNisn}) di dalam file`);
+      }
+
+      if (!nama) {
+        reasons.push('Nama_Lengkap kosong');
+      }
+      if (!rawKelasInput) {
+        reasons.push('Kelas kosong');
+      }
+
+      const genderCheck = normalizeStudentGender(row.jenis_kelamin ?? row.Jenis_Kelamin ?? '');
+      if (!genderCheck.valid) {
+        reasons.push('Jenis_Kelamin harus L atau P');
+      }
+
+      const phoneCheck = validateWhatsAppOptional(row.phone ?? row.No_WhatsApp ?? '');
+      if (!phoneCheck.valid) {
+        reasons.push(phoneCheck.error);
+      }
+
+      const emailCheck = validateEmailOptional(row.email ?? row.Email ?? '');
+      if (!emailCheck.valid) {
+        reasons.push(emailCheck.error);
+      }
+
+      const rawUsername = String(row.username || row.Username || rawNisn)
         .trim()
         .toLowerCase()
+        .replace(/\s+/g, '')
         .replace(/[^a-z0-9._-]/g, '');
 
-      if (!nama || !rawUsername) {
+      if (!rawUsername || rawUsername.length < 3) {
+        reasons.push('Username/NISN minimal 3 karakter');
+      } else if (seenUsernameInReq.has(rawUsername)) {
+        reasons.push(`Duplikasi Username (${rawUsername}) di dalam file`);
+      }
+
+      const rawPassword = String(row.password ?? row.Password_Awal ?? row.Password ?? '').trim();
+      if (rawPassword && rawPassword.length < 4) {
+        reasons.push('Password_Awal minimal 4 karakter');
+      }
+
+      if (reasons.length > 0) {
         skippedCount += 1;
+        failedRows.push({
+          rowNumber,
+          nisn: rawNisn || rawNisnInput || '-',
+          nama: nama || '-',
+          reasons
+        });
         continue;
       }
 
-      const jenjang = String(row.jenjang || 'SMK').trim();
-      const kelas = String(row.kelas || '10').trim();
-      const jurusan = String(row.jurusan || 'Semua Jurusan').trim();
-      const jurusanSuffix =
-        jenjang === 'SMK' && jurusan && jurusan !== 'Semua Jurusan' ? ` ${jurusan}` : '';
-      const kelasLabel = row.className || `${jenjang} Kelas ${kelas}${jurusanSuffix}`;
+      seenNisnInReq.add(rawNisn);
+      seenUsernameInReq.add(rawUsername);
+
+      const parsedClass = parseStudentClassDescriptor(
+        row.className || row.Kelas || row.kelas || '',
+        row.jenjang || '',
+        row.jurusan || ''
+      );
+      const jenjang = String(row.jenjang || parsedClass.jenjang || 'SMK').trim();
+      const kelas = String(row.kelas || parsedClass.kelas || '10').trim();
+      const jurusan = String(row.jurusan || parsedClass.jurusan || 'Semua Jurusan').trim();
+      const kelasLabel = String(row.className || row.classLabel || parsedClass.kelasLabel).trim();
 
       const existing = await prisma.user.findFirst({
         where: {
@@ -852,21 +1243,52 @@ function buildApiRouter() {
       });
 
       if (existing) {
+        if (!allowUpdateExisting) {
+          skippedCount += 1;
+          failedRows.push({
+            rowNumber,
+            nisn: rawNisn,
+            nama,
+            reasons: ['NISN atau Username sudah terdaftar di database (duplikat)']
+          });
+          continue;
+        }
+        if (existing.role === Role.ADMIN) {
+          skippedCount += 1;
+          failedRows.push({
+            rowNumber,
+            nisn: rawNisn,
+            nama,
+            reasons: ['Tidak dapat menimpa akun ber-role ADMIN']
+          });
+          continue;
+        }
+
+        const updatePayload = {
+          nama,
+          nisn: rawNisn || existing.nisn,
+          jenis_kelamin: genderCheck.value || existing.jenis_kelamin,
+          email: emailCheck.email || existing.email,
+          jenjang,
+          kelas,
+          jurusan,
+          kelas_label: kelasLabel,
+          phone: phoneCheck.normalized || existing.phone
+        };
+        if (rawPassword) {
+          updatePayload.password = await hashPassword(rawPassword);
+        }
+
         await prisma.user.update({
           where: { id: existing.id },
-          data: {
-            nama,
-            nisn: rawNisn || existing.nisn,
-            jenjang,
-            kelas,
-            jurusan,
-            kelas_label: kelasLabel,
-            phone: row.phone ? String(row.phone) : existing.phone
-          }
+          data: updatePayload
         });
         updatedCount += 1;
       } else {
-        const passwordHash = await hashPassword(String(row.password || 'password123'));
+        // Jika Password_Awal dikosongkan, otomatis menggunakan NISN siswa!
+        const effectivePlainPassword = rawPassword || rawNisn;
+        const passwordHash = await hashPassword(effectivePlainPassword);
+
         await prisma.user.create({
           data: {
             username: rawUsername,
@@ -874,17 +1296,27 @@ function buildApiRouter() {
             role: Role.SISWA,
             nama,
             nisn: rawNisn || null,
+            jenis_kelamin: genderCheck.value || null,
+            email: emailCheck.email || null,
             jenjang,
             kelas,
             jurusan,
             kelas_label: kelasLabel,
             guild_id: row.cardCode || (rawNisn ? `ARC-${rawNisn.slice(-6)}` : null),
-            phone: row.phone ? String(row.phone) : null
+            phone: phoneCheck.normalized || null
           }
         });
         insertedCount += 1;
       }
     }
+
+    await recordAuditLog(
+      prisma,
+      req.user,
+      'BULK_IMPORT_STUDENTS',
+      `Import Excel siswa selesai: ${insertedCount} baru, ${updatedCount} diperbarui, ${failedRows.length} gagal.`,
+      { insertedCount, updatedCount, failedCount: failedRows.length }
+    );
 
     const users = await prisma.user.findMany({
       orderBy: [{ role: 'asc' }, { nama: 'asc' }]
@@ -894,6 +1326,8 @@ function buildApiRouter() {
       insertedCount,
       updatedCount,
       skippedCount,
+      failedCount: failedRows.length,
+      failedRows,
       users: users.map(serializeUser)
     });
   });
@@ -1009,7 +1443,7 @@ function buildApiRouter() {
 
   router.post('/loans/quick', requireRoles('ADMIN', 'GURU'), async (req, res) => {
     const body = req.body || {};
-    const memberCode = String(body.memberCode || body.nisn || '').trim();
+    const memberCode = extractMemberCodeFromScan(body.memberCode || body.nisn || '');
     const bookCode = String(body.bookCode || body.kode_buku || '').trim();
     const memberId = String(body.memberId || '').trim();
     const bookId = String(body.bookId || '').trim();
@@ -1202,11 +1636,25 @@ function buildApiRouter() {
           data: { stok_fisik: { increment: loan.jumlah_eksemplar } }
         });
 
+        const now = new Date();
+        const fineCalc = calculateLoanFine(
+          {
+            status: 'ACTIVE',
+            dueDate: loan.jatuh_tempo
+          },
+          now,
+          FINE_PER_DAY_RP
+        );
+        const fineNominal = fineCalc.amount;
+        const finePaid = fineNominal === 0 ? true : Boolean(req.body?.finePaid ?? false);
+
         const updatedLoan = await tx.loan.update({
           where: { id: loan.id },
           data: {
             status: 'RETURNED',
-            tanggal_kembali: new Date()
+            tanggal_kembali: now,
+            denda_nominal: fineNominal,
+            denda_lunas: finePaid
           },
           include: { user: true, book: true }
         });
@@ -1231,6 +1679,523 @@ function buildApiRouter() {
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
+  });
+
+  // ADMIN: Tandai denda keterlambatan telah lunas
+  router.patch('/loans/:id/pay-fine', requireRoles('ADMIN'), async (req, res) => {
+    const existing = await prisma.loan.findUnique({
+      where: { id: req.params.id },
+      include: { user: true, book: true }
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Data peminjaman tidak ditemukan.' });
+    }
+
+    const updated = await prisma.loan.update({
+      where: { id: existing.id },
+      data: { denda_lunas: true },
+      include: { user: true, book: true }
+    });
+
+    return res.json({ loan: serializeLoan(updated) });
+  });
+
+  // ===========================================================================
+  // BUKU TAMU / PRESENSI PENGUNJUNG PERPUSTAKAAN (KIOSK & ANALITIK ADMIN)
+  // ===========================================================================
+  function serializeVisitorLog(entry) {
+    return {
+      id: entry.id,
+      userId: entry.userId || null,
+      nama_pengunjung: entry.nama_pengunjung,
+      nisn_atau_id: entry.nisn_atau_id || '',
+      kategori_pengunjung: entry.kategori_pengunjung || 'SISWA',
+      jenjang: entry.jenjang || '',
+      kelas: entry.kelas || '',
+      kelas_label: entry.kelas_label || '',
+      tujuan: entry.tujuan,
+      catatan: entry.catatan || '',
+      metode_checkin: entry.metode_checkin || 'MANUAL',
+      waktu_kunjungan: entry.waktu_kunjungan
+        ? new Date(entry.waktu_kunjungan).toISOString()
+        : new Date().toISOString()
+    };
+  }
+
+  // Publik Kiosk: Autocomplete pencarian anggota (hanya field non-sensitif)
+  router.get('/visitors/lookup', async (req, res) => {
+    const rawQuery = String(req.query.q || '').trim();
+    if (!rawQuery || rawQuery.length < 2) {
+      return res.json({ members: [] });
+    }
+
+    const extractedCode = extractMemberCodeFromScan(rawQuery);
+    const normalizedNisnQuery = normalizeNisn(extractedCode);
+
+    const found = await prisma.user.findMany({
+      where: {
+        OR: [
+          { nama: { contains: rawQuery, mode: 'insensitive' } },
+          { nisn: { contains: normalizedNisnQuery || extractedCode } },
+          { guild_id: { contains: extractedCode, mode: 'insensitive' } },
+          { username: { contains: rawQuery, mode: 'insensitive' } }
+        ]
+      },
+      select: {
+        id: true,
+        username: true,
+        role: true,
+        nama: true,
+        nisn: true,
+        jenjang: true,
+        kelas: true,
+        jurusan: true,
+        kelas_label: true,
+        guild_id: true
+      },
+      orderBy: [{ nama: 'asc' }],
+      take: 12
+    });
+
+    const members = found.map((u) => {
+      const s = serializeUser(u);
+      return {
+        id: s.id,
+        username: s.username,
+        role: s.role,
+        name: s.name,
+        nama: s.nama,
+        nisn: s.nisn,
+        cardCode: s.cardCode,
+        jenjang: s.jenjang,
+        kelas: s.kelas,
+        jurusan: s.jurusan,
+        className: s.className,
+        classLabel: s.classLabel
+      };
+    });
+
+    return res.json({ members });
+  });
+
+  // Publik Kiosk: Ringkasan kunjungan hari ini
+  router.get('/visitors/today-summary', async (_req, res) => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+    const [todayCount, recent] = await Promise.all([
+      prisma.visitorLog.count({
+        where: { waktu_kunjungan: { gte: startOfToday } }
+      }),
+      prisma.visitorLog.findMany({
+        where: { waktu_kunjungan: { gte: startOfToday } },
+        orderBy: { waktu_kunjungan: 'desc' },
+        take: 8
+      })
+    ]);
+
+    return res.json({
+      todayCount,
+      recentVisitors: recent.map(serializeVisitorLog)
+    });
+  });
+
+  // Publik Kiosk: Check-in Pengunjung (Scan QR KTA / Manual Anggota / Tamu Umum)
+  router.post('/visitors/check-in', async (req, res) => {
+    const body = req.body || {};
+    const isGuest = Boolean(body.isGuest);
+    const tujuan = String(body.tujuan || 'Membaca di Tempat').trim() || 'Membaca di Tempat';
+    const catatan = String(body.catatan || '').trim() || null;
+    const metode = String(
+      body.metode_checkin || (isGuest ? 'GUEST_FORM' : 'MANUAL')
+    ).toUpperCase();
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    if (isGuest) {
+      const namaTamu = String(body.nama_pengunjung || body.nama || '').trim();
+      if (!namaTamu) {
+        return res.status(400).json({ error: 'Nama lengkap pengunjung/tamu wajib diisi.' });
+      }
+      const rawCat = String(body.kategori_pengunjung || 'TAMU_UMUM').toUpperCase();
+      const kategori = rawCat === 'GURU' ? 'GURU' : 'TAMU_UMUM';
+      const instansi = String(body.kelas_label || body.instansi || '').trim() ||
+        (kategori === 'GURU' ? 'Dewan Guru (Non-Akun)' : 'Tamu Umum / Instansi');
+
+      const created = await prisma.visitorLog.create({
+        data: {
+          userId: null,
+          nama_pengunjung: namaTamu,
+          nisn_atau_id: String(body.nisn_atau_id || '').trim() || null,
+          kategori_pengunjung: kategori,
+          jenjang: 'Umum',
+          kelas: kategori === 'GURU' ? 'Guru' : 'Tamu',
+          kelas_label: instansi,
+          tujuan,
+          catatan,
+          metode_checkin: 'GUEST_FORM',
+          waktu_kunjungan: now
+        }
+      });
+
+      const todayCount = await prisma.visitorLog.count({
+        where: { waktu_kunjungan: { gte: startOfToday } }
+      });
+
+      return res.status(201).json({
+        visit: serializeVisitorLog(created),
+        duplicateRecent: false,
+        todayCount,
+        memberMonthlyVisits: 1
+      });
+    }
+
+    const memberId = String(body.memberId || '').trim();
+    const rawCode = extractMemberCodeFromScan(body.memberCode || body.nisn || '');
+    const normalizedMemberNisn = normalizeNisn(rawCode);
+
+    if (!memberId && !rawCode) {
+      return res.status(400).json({
+        error: 'Pindai QR Code KTA atau masukkan NISN / Nama Anggota terlebih dahulu.'
+      });
+    }
+
+    const member = memberId
+      ? await prisma.user.findUnique({ where: { id: memberId } })
+      : await prisma.user.findFirst({
+          where: {
+            OR: [
+              ...(normalizedMemberNisn ? [{ nisn: { equals: normalizedMemberNisn } }] : []),
+              { nisn: { equals: rawCode } },
+              { guild_id: { equals: rawCode, mode: 'insensitive' } },
+              { username: { equals: rawCode, mode: 'insensitive' } },
+              { id: { equals: rawCode } }
+            ]
+          }
+        });
+
+    if (!member) {
+      return res.status(404).json({
+        error: `Anggota dengan kode/NISN "${rawCode}" tidak ditemukan. Pastikan KTA valid atau gunakan form Tamu.`
+      });
+    }
+
+    // Cegah double-scan tidak sengaja dalam 20 detik terakhir
+    const recentDup = await prisma.visitorLog.findFirst({
+      where: {
+        userId: member.id,
+        waktu_kunjungan: { gte: new Date(now.getTime() - 20000) }
+      },
+      orderBy: { waktu_kunjungan: 'desc' }
+    });
+
+    if (recentDup) {
+      const [todayCount, memberMonthlyVisits] = await Promise.all([
+        prisma.visitorLog.count({ where: { waktu_kunjungan: { gte: startOfToday } } }),
+        prisma.visitorLog.count({
+          where: { userId: member.id, waktu_kunjungan: { gte: startOfMonth } }
+        })
+      ]);
+      return res.json({
+        visit: serializeVisitorLog(recentDup),
+        duplicateRecent: true,
+        todayCount,
+        memberMonthlyVisits
+      });
+    }
+
+    const sUser = serializeUser(member);
+    const created = await prisma.visitorLog.create({
+      data: {
+        userId: member.id,
+        nama_pengunjung: member.nama,
+        nisn_atau_id: member.nisn || member.guild_id || member.username,
+        kategori_pengunjung: String(member.role || 'SISWA').toUpperCase(),
+        jenjang: member.jenjang || (member.role === Role.SISWA ? 'SMK' : 'Umum'),
+        kelas: member.kelas || (member.role === Role.GURU ? 'Guru' : member.role === Role.ADMIN ? 'Admin' : null),
+        kelas_label: sUser.className,
+        tujuan,
+        catatan,
+        metode_checkin: metode === 'QR_SCAN' ? 'QR_SCAN' : 'MANUAL',
+        waktu_kunjungan: now
+      }
+    });
+
+    const [todayCount, memberMonthlyVisits] = await Promise.all([
+      prisma.visitorLog.count({ where: { waktu_kunjungan: { gte: startOfToday } } }),
+      prisma.visitorLog.count({
+        where: { userId: member.id, waktu_kunjungan: { gte: startOfMonth } }
+      })
+    ]);
+
+    return res.status(201).json({
+      visit: serializeVisitorLog(created),
+      duplicateRecent: false,
+      todayCount,
+      memberMonthlyVisits
+    });
+  });
+
+  // ADMIN / GURU: Daftar log kunjungan + agregasi grafik harian, bulanan & per kelas
+  router.get('/visitors', requireRoles('ADMIN', 'GURU'), async (req, res) => {
+    const fromStr = String(req.query.from || '').trim();
+    const toStr = String(req.query.to || '').trim();
+    const kategori = String(req.query.kategori || '').trim().toUpperCase();
+    const tujuan = String(req.query.tujuan || '').trim();
+    const search = String(req.query.search || '').trim();
+
+    const where = {};
+    if (fromStr || toStr) {
+      where.waktu_kunjungan = {};
+      if (fromStr) {
+        const fromDate = new Date(`${fromStr}T00:00:00`);
+        if (!Number.isNaN(fromDate.getTime())) where.waktu_kunjungan.gte = fromDate;
+      }
+      if (toStr) {
+        const toDate = new Date(`${toStr}T23:59:59.999`);
+        if (!Number.isNaN(toDate.getTime())) where.waktu_kunjungan.lte = toDate;
+      }
+    }
+    if (kategori && kategori !== 'ALL' && kategori !== 'SEMUA') {
+      where.kategori_pengunjung = kategori;
+    }
+    if (tujuan && tujuan !== 'ALL' && tujuan !== 'Semua') {
+      where.tujuan = tujuan;
+    }
+    if (search) {
+      where.OR = [
+        { nama_pengunjung: { contains: search, mode: 'insensitive' } },
+        { nisn_atau_id: { contains: search, mode: 'insensitive' } },
+        { kelas_label: { contains: search, mode: 'insensitive' } },
+        { tujuan: { contains: search, mode: 'insensitive' } }
+      ];
+    }
+
+    const dbLogs = await prisma.visitorLog.findMany({
+      where,
+      orderBy: { waktu_kunjungan: 'desc' },
+      take: 2000
+    });
+
+    const serialized = dbLogs.map(serializeVisitorLog);
+    const analytics = buildVisitorAnalytics(serialized, {
+      fromDate: fromStr || undefined,
+      toDate: toStr || undefined
+    });
+
+    return res.json({
+      logs: serialized,
+      analytics
+    });
+  });
+
+  // ===========================================================================
+  // SURAT KETERANGAN BEBAS PUSTAKA (VALIDASI OTOMATIS, PENERBITAN & QR VERIFIKASI)
+  // ===========================================================================
+  function serializeClearanceCert(cert) {
+    if (!cert) return null;
+    return {
+      id: cert.id,
+      userId: cert.userId,
+      nomor_surat: cert.nomor_surat,
+      letterNumber: cert.nomor_surat,
+      kode_verifikasi: cert.kode_verifikasi,
+      verifyCode: cert.kode_verifikasi,
+      nama_siswa: cert.nama_siswa,
+      nisn: cert.nisn || '',
+      kelas_label: cert.kelas_label || '',
+      tanggal_terbit: cert.tanggal_terbit
+        ? new Date(cert.tanggal_terbit).toISOString()
+        : new Date().toISOString(),
+      issuedAt: cert.tanggal_terbit
+        ? new Date(cert.tanggal_terbit).toISOString()
+        : new Date().toISOString(),
+      diterbitkan_oleh: cert.diterbitkan_oleh || 'Sistem Perpustakaan',
+      catatan: cert.catatan || ''
+    };
+  }
+
+  router.get('/clearance/status', requireAuth, async (req, res) => {
+    const requestedId = String(req.query.userId || '').trim();
+    const isStaff = req.user.role === Role.ADMIN || req.user.role === Role.GURU;
+    const targetUserId = requestedId && isStaff ? requestedId : req.user.id;
+
+    const targetUser = await prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Data anggota tidak ditemukan.' });
+    }
+
+    const [userLoans, certificates] = await Promise.all([
+      prisma.loan.findMany({
+        where: { userId: targetUser.id },
+        include: { user: true, book: true },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.clearanceCertificate.findMany({
+        where: { userId: targetUser.id },
+        orderBy: { tanggal_terbit: 'desc' },
+        take: 5
+      })
+    ]);
+
+    const sUser = serializeUser(targetUser);
+    const sLoans = userLoans.map(serializeLoan);
+    const clearance = evaluateMemberClearance(sUser, sLoans, new Date(), FINE_PER_DAY_RP);
+
+    return res.json({
+      clearance,
+      latestCertificate: serializeClearanceCert(certificates[0] || null),
+      certificates: certificates.map(serializeClearanceCert)
+    });
+  });
+
+  // ADMIN: Ringkasan kelayakan bebas pustaka seluruh anggota siswa
+  router.get('/clearance/members', requireRoles('ADMIN'), async (_req, res) => {
+    const [students, allLoans, allCerts] = await Promise.all([
+      prisma.user.findMany({
+        where: { role: Role.SISWA },
+        orderBy: [{ jenjang: 'asc' }, { kelas: 'asc' }, { nama: 'asc' }]
+      }),
+      prisma.loan.findMany({
+        include: { user: true, book: true }
+      }),
+      prisma.clearanceCertificate.findMany({
+        orderBy: { tanggal_terbit: 'desc' }
+      })
+    ]);
+
+    const loansByUser = new Map();
+    for (const loan of allLoans) {
+      if (!loansByUser.has(loan.userId)) loansByUser.set(loan.userId, []);
+      loansByUser.get(loan.userId).push(serializeLoan(loan));
+    }
+
+    const latestCertByUser = new Map();
+    for (const cert of allCerts) {
+      if (!latestCertByUser.has(cert.userId)) {
+        latestCertByUser.set(cert.userId, serializeClearanceCert(cert));
+      }
+    }
+
+    const now = new Date();
+    const items = students.map((student) => {
+      const sUser = serializeUser(student);
+      const userLoans = loansByUser.get(student.id) || [];
+      const evaluation = evaluateMemberClearance(sUser, userLoans, now, FINE_PER_DAY_RP);
+      return {
+        member: sUser,
+        clearance: evaluation,
+        latestCertificate: latestCertByUser.get(student.id) || null
+      };
+    });
+
+    return res.json({ items });
+  });
+
+  // Terbitkan Surat Bebas Pustaka resmi (simpan nomor surat & kode verifikasi ke PostgreSQL)
+  router.post('/clearance/issue', requireAuth, async (req, res) => {
+    const requestedId = String(req.body?.userId || '').trim();
+    const isAdmin = req.user.role === Role.ADMIN;
+    const targetUserId = requestedId && isAdmin ? requestedId : req.user.id;
+
+    const targetUser = await prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Data anggota tidak ditemukan.' });
+    }
+
+    const userLoans = await prisma.loan.findMany({
+      where: { userId: targetUser.id },
+      include: { user: true, book: true }
+    });
+
+    const sUser = serializeUser(targetUser);
+    const sLoans = userLoans.map(serializeLoan);
+    const now = new Date();
+    const clearance = evaluateMemberClearance(sUser, sLoans, now, FINE_PER_DAY_RP);
+
+    if (!clearance.eligible) {
+      return res.status(409).json({
+        error:
+          'Belum memenuhi syarat Bebas Pustaka: masih terdapat pinjaman buku aktif atau tunggakan denda.',
+        clearance
+      });
+    }
+
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+    const yearCount = await prisma.clearanceCertificate.count({
+      where: { tanggal_terbit: { gte: yearStart } }
+    });
+
+    let seq = yearCount + 1;
+    let letterNumber = formatClearanceLetterNumber(seq, now);
+    while (await prisma.clearanceCertificate.findUnique({ where: { nomor_surat: letterNumber } })) {
+      seq += 1;
+      letterNumber = formatClearanceLetterNumber(seq, now);
+    }
+
+    const randHex = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const verifyCode = `SBP-${now.getFullYear()}-${randHex}`;
+
+    const created = await prisma.clearanceCertificate.create({
+      data: {
+        userId: targetUser.id,
+        nomor_surat: letterNumber,
+        kode_verifikasi: verifyCode,
+        nama_siswa: targetUser.nama,
+        nisn: targetUser.nisn || targetUser.guild_id || null,
+        kelas_label: sUser.className,
+        tanggal_terbit: now,
+        diterbitkan_oleh: isAdmin ? req.user.nama : 'Verifikasi Mandiri Otomatis',
+        catatan: String(req.body?.catatan || '').trim() || null
+      }
+    });
+
+    return res.status(201).json({
+      certificate: serializeClearanceCert(created),
+      clearance
+    });
+  });
+
+  // Publik: Verifikasi keaslian QR Code Surat Bebas Pustaka
+  router.get('/clearance/verify/:code', async (req, res) => {
+    const code = String(req.params.code || '').trim();
+    if (!code) {
+      return res.status(400).json({ valid: false, error: 'Kode verifikasi tidak valid.' });
+    }
+
+    const cert = await prisma.clearanceCertificate.findFirst({
+      where: {
+        kode_verifikasi: {
+          equals: code,
+          mode: 'insensitive'
+        }
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            nama: true,
+            nisn: true,
+            kelas_label: true,
+            guild_id: true
+          }
+        }
+      }
+    });
+
+    if (!cert) {
+      return res.status(404).json({
+        valid: false,
+        error: `Surat Bebas Pustaka dengan kode "${code}" tidak ditemukan di database perpustakaan.`
+      });
+    }
+
+    return res.json({
+      valid: true,
+      certificate: serializeClearanceCert(cert)
+    });
   });
 
   // ===========================================================================
@@ -1758,12 +2723,536 @@ function buildApiRouter() {
     }
   });
 
+  // ===========================================================================
+  // PENGATURAN IDENTITAS & KOP SURAT SEKOLAH DINAMIS (SINGLETON school_settings)
+  // ===========================================================================
+  router.get('/school-settings', async (_req, res) => {
+    const settings = await getOrCreateSchoolSettings(prisma);
+    return res.json({ settings });
+  });
+
+  router.put('/school-settings', requireRoles('ADMIN'), async (req, res) => {
+    const body = req.body || {};
+
+    const namaSekolah = String(body.nama_sekolah ?? '').trim();
+    if (!namaSekolah) {
+      return res.status(400).json({ error: 'Nama sekolah wajib diisi.' });
+    }
+
+    const imageChecks = [
+      { key: 'logo_sekolah', label: 'Logo Sekolah' },
+      { key: 'logo_instansi', label: 'Logo Instansi' },
+      { key: 'ttd_kepala_perpustakaan', label: 'Tanda Tangan Kepala Perpustakaan' },
+      { key: 'stempel_perpustakaan', label: 'Stempel Perpustakaan' }
+    ];
+
+    const validatedImages = {};
+    for (const field of imageChecks) {
+      if (body[field.key] !== undefined) {
+        const check = validateImageDataUrl(body[field.key], field.label);
+        if (!check.valid) {
+          return res.status(400).json({ error: check.error });
+        }
+        validatedImages[field.key] = check.value || null;
+      }
+    }
+
+    const existing = await prisma.schoolSetting.findUnique({ where: { id: 1 } });
+
+    const dataPayload = {
+      nama_instansi_induk:
+        String(body.nama_instansi_induk ?? '').trim() || DEFAULT_SCHOOL_SETTINGS.nama_instansi_induk,
+      nama_sekolah: namaSekolah,
+      npsn: String(body.npsn ?? '').trim(),
+      nama_perpustakaan:
+        String(body.nama_perpustakaan ?? '').trim() || DEFAULT_SCHOOL_SETTINGS.nama_perpustakaan,
+      alamat_lengkap:
+        String(body.alamat_lengkap ?? '').trim() || DEFAULT_SCHOOL_SETTINGS.alamat_lengkap,
+      kota_kabupaten:
+        String(body.kota_kabupaten ?? '').trim() || DEFAULT_SCHOOL_SETTINGS.kota_kabupaten,
+      provinsi: String(body.provinsi ?? '').trim(),
+      kode_pos: String(body.kode_pos ?? '').trim(),
+      telepon: String(body.telepon ?? '').trim(),
+      email_sekolah: String(body.email_sekolah ?? '').trim(),
+      website: String(body.website ?? '').trim(),
+      logo_sekolah:
+        validatedImages.logo_sekolah !== undefined
+          ? validatedImages.logo_sekolah
+          : existing?.logo_sekolah ?? null,
+      logo_instansi:
+        validatedImages.logo_instansi !== undefined
+          ? validatedImages.logo_instansi
+          : existing?.logo_instansi ?? null,
+      nama_kepala_perpustakaan:
+        String(body.nama_kepala_perpustakaan ?? '').trim() ||
+        DEFAULT_SCHOOL_SETTINGS.nama_kepala_perpustakaan,
+      nip_kepala_perpustakaan: String(body.nip_kepala_perpustakaan ?? '').trim(),
+      ttd_kepala_perpustakaan:
+        validatedImages.ttd_kepala_perpustakaan !== undefined
+          ? validatedImages.ttd_kepala_perpustakaan
+          : existing?.ttd_kepala_perpustakaan ?? null,
+      stempel_perpustakaan:
+        validatedImages.stempel_perpustakaan !== undefined
+          ? validatedImages.stempel_perpustakaan
+          : existing?.stempel_perpustakaan ?? null,
+      warna_tema_kta: normalizeHexColor(body.warna_tema_kta, DEFAULT_SCHOOL_SETTINGS.warna_tema_kta),
+      masa_berlaku_kta:
+        String(body.masa_berlaku_kta ?? '').trim() || DEFAULT_SCHOOL_SETTINGS.masa_berlaku_kta,
+      updatedBy: req.user.username
+    };
+
+    const saved = await prisma.schoolSetting.upsert({
+      where: { id: 1 },
+      update: dataPayload,
+      create: { id: 1, ...dataPayload }
+    });
+
+    await recordAuditLog(
+      prisma,
+      req.user,
+      'UPDATE_SCHOOL_SETTINGS',
+      `Pengaturan identitas & kop surat sekolah "${saved.nama_sekolah}" diperbarui.`,
+      {
+        nama_sekolah: saved.nama_sekolah,
+        npsn: saved.npsn,
+        warna_tema_kta: saved.warna_tema_kta,
+        masa_berlaku_kta: saved.masa_berlaku_kta,
+        hasLogoSekolah: Boolean(saved.logo_sekolah),
+        hasLogoInstansi: Boolean(saved.logo_instansi),
+        hasTtd: Boolean(saved.ttd_kepala_perpustakaan),
+        hasStempel: Boolean(saved.stempel_perpustakaan)
+      }
+    );
+
+    return res.json({ settings: normalizeSchoolSettings(saved) });
+  });
+
+  // ===========================================================================
+  // PEMELIHARAAN SISTEM: RINGKASAN, BACKUP JSON, AUDIT LOG & FACTORY RESET AMAN
+  // ===========================================================================
+  router.get('/admin/system-summary', requireRoles('ADMIN'), async (req, res) => {
+    const [
+      loansCount,
+      clearanceCount,
+      visitorsCount,
+      nonAdminMembersCount,
+      adminMembersCount,
+      booksCount,
+      readingLogsCount,
+      bookmarksCount,
+      reviewsCount,
+      auditLogs
+    ] = await Promise.all([
+      prisma.loan.count(),
+      prisma.clearanceCertificate.count(),
+      prisma.visitorLog.count(),
+      prisma.user.count({
+        where: { role: { not: Role.ADMIN }, id: { not: req.user.id } }
+      }),
+      prisma.user.count({ where: { role: Role.ADMIN } }),
+      prisma.book.count(),
+      prisma.readingLog.count(),
+      prisma.bookmark.count(),
+      prisma.review.count(),
+      prisma.systemAuditLog.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 25
+      })
+    ]);
+
+    return res.json({
+      counts: {
+        loansCount,
+        clearanceCount,
+        visitorsCount,
+        nonAdminMembersCount,
+        adminMembersCount,
+        booksCount,
+        readingLogsCount,
+        bookmarksCount,
+        reviewsCount
+      },
+      currentAdmin: serializeUser(req.user),
+      confirmPhrase: FACTORY_RESET_CONFIRM_PHRASE,
+      auditLogs
+    });
+  });
+
+  router.get('/admin/audit-logs', requireRoles('ADMIN'), async (_req, res) => {
+    const logs = await prisma.systemAuditLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 40
+    });
+    return res.json({ logs });
+  });
+
+  router.get('/admin/backup', requireRoles('ADMIN'), async (req, res) => {
+    const [
+      schoolSettings,
+      users,
+      books,
+      loans,
+      visitorLogs,
+      readingLogs,
+      bookmarks,
+      reviews,
+      clearanceCertificates,
+      auditLogs
+    ] = await Promise.all([
+      getOrCreateSchoolSettings(prisma),
+      prisma.user.findMany({
+        orderBy: [{ role: 'asc' }, { nama: 'asc' }],
+        select: {
+          id: true,
+          username: true,
+          role: true,
+          nama: true,
+          nisn: true,
+          jenis_kelamin: true,
+          email: true,
+          avatar_url: true,
+          jenjang: true,
+          kelas: true,
+          jurusan: true,
+          kelas_label: true,
+          guild_id: true,
+          title: true,
+          phone: true,
+          xp: true,
+          level: true,
+          streak_days: true,
+          createdAt: true,
+          updatedAt: true
+        }
+      }),
+      prisma.book.findMany({ orderBy: { createdAt: 'asc' } }),
+      prisma.loan.findMany({ orderBy: { createdAt: 'desc' } }),
+      prisma.visitorLog.findMany({ orderBy: { waktu_kunjungan: 'desc' } }),
+      prisma.readingLog.findMany({ orderBy: { createdAt: 'desc' } }),
+      prisma.bookmark.findMany({ orderBy: { updatedAt: 'desc' } }),
+      prisma.review.findMany({ orderBy: { createdAt: 'desc' } }),
+      prisma.clearanceCertificate.findMany({ orderBy: { tanggal_terbit: 'desc' } }),
+      prisma.systemAuditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 200 })
+    ]);
+
+    await recordAuditLog(
+      prisma,
+      req.user,
+      'DOWNLOAD_BACKUP',
+      `Backup snapshot penuh perpustakaan diunduh (${books.length} buku, ${users.length} anggota, ${loans.length} pinjaman, ${visitorLogs.length} kunjungan).`,
+      {
+        books: books.length,
+        users: users.length,
+        loans: loans.length,
+        visitorLogs: visitorLogs.length
+      }
+    );
+
+    return res.json({
+      backupVersion: '1.0',
+      generatedAt: new Date().toISOString(),
+      generatedBy: {
+        id: req.user.id,
+        username: req.user.username,
+        nama: req.user.nama
+      },
+      summary: {
+        users: users.length,
+        books: books.length,
+        loans: loans.length,
+        visitorLogs: visitorLogs.length,
+        readingLogs: readingLogs.length,
+        bookmarks: bookmarks.length,
+        reviews: reviews.length,
+        clearanceCertificates: clearanceCertificates.length
+      },
+      data: {
+        schoolSettings,
+        users,
+        books,
+        loans,
+        visitorLogs,
+        readingLogs,
+        bookmarks,
+        reviews,
+        clearanceCertificates,
+        auditLogs
+      }
+    });
+  });
+
+  router.post('/admin/factory-reset', requireRoles('ADMIN'), async (req, res) => {
+    const body = req.body || {};
+    const password = String(body.password || '');
+    const confirmText = String(body.confirmText || '').trim();
+    const modules = body.modules || {};
+
+    const clearLoans = Boolean(modules.clearLoans);
+    const clearVisitors = Boolean(modules.clearVisitors);
+    const clearMembers = Boolean(modules.clearMembers);
+    const clearBooks = Boolean(modules.clearBooks);
+
+    // 1. Validasi modul terpilih
+    if (!clearLoans && !clearVisitors && !clearMembers && !clearBooks) {
+      return res.status(400).json({
+        error: 'Pilih minimal satu modul data yang ingin dibersihkan.'
+      });
+    }
+
+    // 2. Validasi teks konfirmasi persis
+    if (confirmText !== FACTORY_RESET_CONFIRM_PHRASE) {
+      return res.status(400).json({
+        error: `Kalimat konfirmasi harus persis "${FACTORY_RESET_CONFIRM_PHRASE}".`
+      });
+    }
+
+    // 3. Validasi & Re-autentikasi Password Admin aktif di luar transaksi
+    if (!password) {
+      return res.status(400).json({
+        error: 'Password akun Admin aktif wajib diisi untuk verifikasi keamanan.'
+      });
+    }
+
+    const freshAdmin = await prisma.user.findUnique({
+      where: { id: req.user.id }
+    });
+    if (!freshAdmin || freshAdmin.role !== Role.ADMIN) {
+      return res.status(403).json({
+        error: 'Akses ditolak: hanya akun Admin aktif yang dapat menjalankan Factory Reset.'
+      });
+    }
+
+    const passwordValid = await verifyPassword(password, freshAdmin.password);
+    if (!passwordValid) {
+      return res.status(401).json({
+        error: 'Password Admin salah. Verifikasi keamanan gagal — tidak ada data yang dihapus.'
+      });
+    }
+
+    // Kumpulkan path file lokal orphan sebelum eksekusi penghapusan
+    const orphanCandidates = [];
+    const protectedFiles = [];
+
+    const currentSettings = await prisma.schoolSetting.findUnique({ where: { id: 1 } });
+    if (currentSettings) {
+      protectedFiles.push(
+        currentSettings.logo_sekolah,
+        currentSettings.logo_instansi,
+        currentSettings.ttd_kepala_perpustakaan,
+        currentSettings.stempel_perpustakaan
+      );
+    }
+    const adminUsers = await prisma.user.findMany({
+      where: { OR: [{ role: Role.ADMIN }, { id: req.user.id }] },
+      select: { avatar_url: true }
+    });
+    adminUsers.forEach((a) => protectedFiles.push(a.avatar_url));
+
+    if (clearMembers) {
+      const dummyUsers = await prisma.user.findMany({
+        where: { role: { not: Role.ADMIN }, id: { not: req.user.id } },
+        select: { avatar_url: true }
+      });
+      dummyUsers.forEach((u) => {
+        if (u.avatar_url) orphanCandidates.push(u.avatar_url);
+      });
+    }
+
+    if (clearBooks) {
+      const dummyBooks = await prisma.book.findMany({
+        select: { link_cover: true, link_pdf: true }
+      });
+      dummyBooks.forEach((b) => {
+        if (b.link_cover) orphanCandidates.push(b.link_cover);
+        if (b.link_pdf) orphanCandidates.push(b.link_pdf);
+      });
+    }
+
+    // 4. Eksekusi penghapusan secara ATOMIK di dalam Database Transaction
+    const deletedCounts = {
+      loans: 0,
+      clearanceCertificates: 0,
+      visitorLogs: 0,
+      members: 0,
+      books: 0,
+      readingLogs: 0,
+      bookmarks: 0,
+      reviews: 0
+    };
+    const clearedTableNames = new Set();
+
+    const nonAdminWhere = {
+      role: { not: Role.ADMIN },
+      id: { not: req.user.id }
+    };
+
+    try {
+      const txResult = await prisma.$transaction(
+        async (tx) => {
+          // A. Hapus transaksi peminjaman, denda & surat bebas pustaka
+          if (clearLoans) {
+            const delCerts = await tx.clearanceCertificate.deleteMany({});
+            deletedCounts.clearanceCertificates += delCerts.count;
+            clearedTableNames.add('ClearanceCertificate');
+
+            const delLoans = await tx.loan.deleteMany({});
+            deletedCounts.loans += delLoans.count;
+            clearedTableNames.add('Loan');
+          }
+
+          // B. Hapus log buku tamu / presensi pengunjung
+          if (clearVisitors) {
+            const delVisitors = await tx.visitorLog.deleteMany({});
+            deletedCounts.visitorLogs += delVisitors.count;
+            clearedTableNames.add('VisitorLog');
+          }
+
+          // C. Hapus katalog buku & eksemplar (beserta relasi anak buku agar FK aman)
+          if (clearBooks) {
+            const delReviews = await tx.review.deleteMany({});
+            deletedCounts.reviews += delReviews.count;
+            clearedTableNames.add('Review');
+
+            const delBookmarks = await tx.bookmark.deleteMany({});
+            deletedCounts.bookmarks += delBookmarks.count;
+            clearedTableNames.add('Bookmark');
+
+            const delReadingLogs = await tx.readingLog.deleteMany({});
+            deletedCounts.readingLogs += delReadingLogs.count;
+            clearedTableNames.add('ReadingLog');
+
+            if (!clearLoans) {
+              const delBookLoans = await tx.loan.deleteMany({});
+              deletedCounts.loans += delBookLoans.count;
+              clearedTableNames.add('Loan');
+            }
+
+            const delBooks = await tx.book.deleteMany({});
+            deletedCounts.books += delBooks.count;
+            clearedTableNames.add('Book');
+          }
+
+          // D. Hapus data anggota non-admin (STRICT WHITELIST: NEVER DELETE ADMIN OR ACTIVE SESSION)
+          if (clearMembers) {
+            const nonAdminIds = (
+              await tx.user.findMany({
+                where: nonAdminWhere,
+                select: { id: true }
+              })
+            ).map((u) => u.id);
+
+            if (nonAdminIds.length > 0) {
+              if (!clearLoans) {
+                const delMemberCerts = await tx.clearanceCertificate.deleteMany({
+                  where: { userId: { in: nonAdminIds } }
+                });
+                deletedCounts.clearanceCertificates += delMemberCerts.count;
+
+                const delMemberLoans = await tx.loan.deleteMany({
+                  where: { userId: { in: nonAdminIds } }
+                });
+                deletedCounts.loans += delMemberLoans.count;
+              }
+
+              if (!clearBooks) {
+                const delMemberReviews = await tx.review.deleteMany({
+                  where: { userId: { in: nonAdminIds } }
+                });
+                deletedCounts.reviews += delMemberReviews.count;
+
+                const delMemberBookmarks = await tx.bookmark.deleteMany({
+                  where: { userId: { in: nonAdminIds } }
+                });
+                deletedCounts.bookmarks += delMemberBookmarks.count;
+
+                const delMemberReadingLogs = await tx.readingLog.deleteMany({
+                  where: { userId: { in: nonAdminIds } }
+                });
+                deletedCounts.readingLogs += delMemberReadingLogs.count;
+              }
+
+              if (!clearVisitors) {
+                await tx.visitorLog.updateMany({
+                  where: { userId: { in: nonAdminIds } },
+                  data: { userId: null }
+                });
+              }
+
+              const delMembers = await tx.user.deleteMany({
+                where: {
+                  id: { in: nonAdminIds },
+                  role: { not: Role.ADMIN },
+                  NOT: { id: req.user.id }
+                }
+              });
+              deletedCounts.members += delMembers.count;
+            }
+          }
+
+          // E. Reset auto-increment / sequence IDs pada tabel yang dibersihkan
+          const resetSequences = await resetTableSequencesTx(tx, [...clearedTableNames]);
+
+          // F. Pastikan akun admin yang login & school_settings masih utuh (guard integritas)
+          const stillAdmin = await tx.user.findUnique({ where: { id: req.user.id } });
+          if (!stillAdmin) {
+            throw new Error('Integritas gagal: akun admin tidak boleh terhapus (rollback).');
+          }
+
+          // G. Simpan catatan audit log sistem
+          const activeModules = [
+            clearLoans ? 'Transaksi Peminjaman & Denda' : null,
+            clearVisitors ? 'Buku Tamu & Presensi' : null,
+            clearMembers ? 'Data Anggota Uji Coba' : null,
+            clearBooks ? 'Katalog Buku & Eksemplar' : null
+          ].filter(Boolean);
+
+          const auditLog = await recordAuditLog(
+            tx,
+            req.user,
+            'FACTORY_RESET',
+            `Factory Reset selesai untuk modul: ${activeModules.join(', ')}.`,
+            {
+              modules: { clearLoans, clearVisitors, clearMembers, clearBooks },
+              deletedCounts,
+              resetSequences,
+              protectedWhitelist: ['ADMIN_ACCOUNTS', 'school_settings']
+            }
+          );
+
+          return { resetSequences, auditLog };
+        },
+        { timeout: 30000 }
+      );
+
+      // 5. Bersihkan file gambar orphan lokal setelah transaksi database commit sukses
+      const cleanedOrphanFilesCount = await cleanupOrphanUploadFiles(
+        orphanCandidates,
+        protectedFiles
+      );
+
+      return res.json({
+        ok: true,
+        deletedCounts,
+        resetSequences: txResult.resetSequences,
+        cleanedOrphanFilesCount,
+        auditLog: txResult.auditLog
+      });
+    } catch (err) {
+      console.error('[Factory Reset Rollback]', err);
+      return res.status(500).json({
+        error:
+          err?.message ||
+          'Terjadi kesalahan saat Factory Reset. Seluruh transaksi telah di-rollback secara otomatis.'
+      });
+    }
+  });
+
   return router;
 }
 
 export function createApiMiddlewareApp() {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '15mb' }));
   app.use(cookieParser());
   app.use(attachSessionUser);
 

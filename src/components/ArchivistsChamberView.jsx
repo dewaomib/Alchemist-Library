@@ -44,17 +44,39 @@ import {
   RotateCcw,
   Search,
   ChevronRight,
-  Eye
+  Eye,
+  CreditCard,
+  FileCheck2,
+  MonitorPlay,
+  Phone,
+  Save,
+  UserCheck,
+  Building2,
+  KeyRound,
+  Download,
+  CheckSquare,
+  Square,
+  AlertTriangle
 } from 'lucide-react';
 import { PRESET_USERS } from './RoleSwitcherBar';
 import ThemeToggle from './ThemeToggle';
 import { useTheme } from '../context/ThemeContext';
+import { useSchoolSettings } from '../context/SchoolSettingsContext';
 import ExcelImportSection from './ExcelImportSection';
 import QuickLoanDesk from './QuickLoanDesk';
 import BarcodeLabelModal from './BarcodeLabelModal';
 import LibraryReportsView from './LibraryReportsView';
 import WhatsAppReminderModal from './WhatsAppReminderModal';
 import ClassPackageDesk from './ClassPackageDesk';
+import KtaPrintStudio from './KtaPrintStudio';
+import VisitorAnalyticsView from './VisitorAnalyticsView';
+import AdminClearanceView from './AdminClearanceView';
+import SchoolSettingsView from './SchoolSettingsView';
+import SystemResetView from './SystemResetView';
+import ResetPasswordModal from './ResetPasswordModal';
+import { api } from '../lib/apiClient';
+import { normalizeWhatsAppPhone } from '../services/whatsappService';
+import { downloadStudentExcelTemplate } from '../utils/studentExcelUtils';
 import { formatDateID, getLoanTiming, sortLoansByUrgency } from '../utils/loanUtils';
 import {
   JENJANG_OPTIONS,
@@ -147,7 +169,28 @@ const MENU_GROUPS = [
         label: 'Data Siswa & Guru (NISN)',
         shortLabel: 'Anggota',
         icon: Users,
-        description: 'Kelola akun login username/password serta NISN bertipe teks'
+        description: 'Kelola akun login username/password, NISN teks, dan nomor WhatsApp (628xxx)'
+      },
+      {
+        id: 'kta_cards',
+        label: 'Cetak KTA Digital (QR)',
+        shortLabel: 'Cetak KTA',
+        icon: CreditCard,
+        description: 'Cetak Kartu Tanda Anggota ber-QR Code satuan (PNG/PDF) maupun massal per kelas ukuran A4'
+      },
+      {
+        id: 'visitors',
+        label: 'Buku Tamu & Pengunjung',
+        shortLabel: 'Buku Tamu',
+        icon: UserCheck,
+        description: 'Statistik kunjungan harian/bulanan/per kelas, Kiosk Presensi QR, dan ekspor Excel/CSV/PDF'
+      },
+      {
+        id: 'clearance',
+        label: 'Surat Bebas Pustaka',
+        shortLabel: 'Bebas Pustaka',
+        icon: FileCheck2,
+        description: 'Validasi otomatis pinjaman & denda siswa serta cetak PDF Surat Bebas Pustaka ber-QR'
       },
       {
         id: 'reports',
@@ -163,6 +206,25 @@ const MENU_GROUPS = [
         icon: ShieldAlert,
         badgeKey: 'lowReviews',
         description: 'Hapus komentar spam/kasar secara permanen dan reset rating tidak wajar'
+      }
+    ]
+  },
+  {
+    title: 'Pengaturan & Sistem',
+    items: [
+      {
+        id: 'school_settings',
+        label: 'Pengaturan Sekolah & Kop Surat',
+        shortLabel: 'Kop & Sekolah',
+        icon: Building2,
+        description: 'Konfigurasi identitas sekolah, logo, tanda tangan, stempel, dan warna tema KTA Digital dengan Live Preview'
+      },
+      {
+        id: 'system_reset',
+        label: 'Reset Data Sistem',
+        shortLabel: 'Factory Reset',
+        icon: AlertTriangle,
+        description: 'Pembersihan data uji coba terproteksi (backup JSON, verifikasi ganda & audit log) untuk serah terima sekolah'
       }
     ]
   }
@@ -206,10 +268,22 @@ export default function ArchivistsChamberView({
   onDeleteReview,
   onClearReviewRating,
   onResetBookReviews,
-  isModeratingReview = false
+  isModeratingReview = false,
+  onUpdateMember,
+  onLoanFinePaid,
+  onOpenKiosk,
+  onResetCompleted
 }) {
   const { isModern } = useTheme();
+  const { settings: schoolSettings } = useSchoolSettings();
   const [activeMenu, setActiveMenu] = useState('overview');
+  const [excelImportInitialType, setExcelImportInitialType] = useState('books');
+  const [selectedResetIds, setSelectedResetIds] = useState({});
+  const [resetPasswordTargets, setResetPasswordTargets] = useState([]);
+  const [ktaSelectedMemberId, setKtaSelectedMemberId] = useState(null);
+  const [editingPhoneId, setEditingPhoneId] = useState(null);
+  const [editingPhoneValue, setEditingPhoneValue] = useState('');
+  const [isSavingMemberPhone, setIsSavingMemberPhone] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -592,21 +666,31 @@ export default function ArchivistsChamberView({
             className="flex items-center gap-3 min-w-0 text-left group"
             title="The Grand Alchemist's Archive — Dashboard Admin"
           >
-            <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center border border-[#D4AF37]/65 shrink-0 transition-transform duration-300 group-hover:scale-105 shadow-[0_0_16px_rgba(212,175,55,0.18)]"
-              style={{
-                background: 'var(--theme-brand-icon-bg)'
-              }}
-            >
-              <FlaskConical className="w-5 h-5 text-[#D4AF37]" />
-            </div>
+            {schoolSettings?.logo_sekolah ? (
+              <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center border border-[#D4AF37]/65 shrink-0 transition-transform duration-300 group-hover:scale-105 shadow-[0_0_16px_rgba(212,175,55,0.18)] overflow-hidden">
+                <img
+                  src={schoolSettings.logo_sekolah}
+                  alt={schoolSettings.nama_sekolah}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : (
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center border border-[#D4AF37]/65 shrink-0 transition-transform duration-300 group-hover:scale-105 shadow-[0_0_16px_rgba(212,175,55,0.18)]"
+                style={{
+                  background: 'var(--theme-brand-icon-bg)'
+                }}
+              >
+                <FlaskConical className="w-5 h-5 text-[#D4AF37]" />
+              </div>
+            )}
             {!collapsed && (
               <div className="min-w-0">
-                <span className="font-cinzel font-bold text-xs tracking-wider text-[#F4E8C1] block truncate">
-                  ALCHEMIST&apos;S ARCHIVE
+                <span className="font-cinzel font-bold text-xs tracking-wider text-[#F4E8C1] block truncate uppercase">
+                  {schoolSettings?.nama_sekolah || "ALCHEMIST'S ARCHIVE"}
                 </span>
                 <span className="text-[10px] tracking-widest uppercase text-[#D4AF37]/80 block truncate">
-                  Archivist&apos;s Chamber
+                  {schoolSettings?.nama_perpustakaan || "Archivist's Chamber"}
                 </span>
               </div>
             )}
@@ -1519,7 +1603,7 @@ export default function ArchivistsChamberView({
                   {[
                     { id: 'all', label: `Semua (${allApprovedLoans.length})` },
                     { id: 'overdue', label: `Terlambat (${overdueLoans.length})` },
-                    { id: 'due_soon', label: `Jatuh Tempo H-1 (${dueSoonLoans.length})` },
+                    { id: 'due_soon', label: `Mendekati Jatuh Tempo (${dueSoonLoans.length})` },
                     {
                       id: 'active',
                       label: `Aman (${
@@ -1630,6 +1714,11 @@ export default function ArchivistsChamberView({
                               <span className="block text-[10px] text-[#A89F91] mt-1">
                                 Jatuh tempo {formatDateID(loan.dueDate)}
                               </span>
+                              {timing.isLate && timing.fineAmount > 0 && (
+                                <span className="block text-[10px] font-mono font-bold text-rose-400 mt-0.5">
+                                  Est. Denda: {timing.formattedFine}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3.5 px-3 text-right">
                               <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -1639,7 +1728,7 @@ export default function ArchivistsChamberView({
                                   className="px-2.5 py-1.5 rounded-lg text-[11px] font-cinzel font-bold bg-[#25D366]/15 text-[#25D366] border border-[#25D366]/35 hover:bg-[#25D366]/25 transition-all flex items-center gap-1 cursor-pointer"
                                 >
                                   <MessageCircle className="w-3 h-3" />
-                                  Ingatkan
+                                  Kirim Pengingat WA
                                 </button>
                                 <button
                                   type="button"
@@ -2238,6 +2327,7 @@ export default function ArchivistsChamberView({
                 onImportBooks={onImportBulkBooks}
                 onImportMembers={onImportBulkMembers}
                 isProcessing={isImporting}
+                initialImportType={excelImportInitialType}
               />
             </section>
           )}
@@ -2382,14 +2472,27 @@ export default function ArchivistsChamberView({
                       Login murni menggunakan Username &amp; Password tanpa email. NISN disimpan sebagai teks agar angka nol di depan tidak hilang.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectMenu('import_excel')}
-                    className="px-3.5 py-2 rounded-xl text-xs font-cinzel font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-all flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>Import Massal dari Excel</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadStudentExcelTemplate('Template_Import_Data_Siswa.xlsx')}
+                      className="px-3.5 py-2 rounded-xl text-xs font-cinzel font-semibold bg-[#D4AF37]/15 text-[#F4E8C1] border border-[#D4AF37]/45 hover:bg-[#D4AF37]/25 transition-all flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Download Template Excel (.xlsx)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExcelImportInitialType('students');
+                        handleSelectMenu('import_excel');
+                      }}
+                      className="px-3.5 py-2 rounded-xl text-xs font-cinzel font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-all flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Import Siswa dari Excel</span>
+                    </button>
+                  </div>
                 </div>
 
                 {memberFormFeedback && (
@@ -2565,6 +2668,24 @@ export default function ArchivistsChamberView({
                         )}
                       </select>
                     </div>
+
+                    <div className="sm:col-span-2 lg:col-span-2">
+                      <label className="block text-xs font-cinzel text-[#D4AF37] mb-1">
+                        NOMOR WHATSAPP (FORMAT 628XXX — PENGINGAT PINJAMAN):
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-3.5 h-3.5 text-[#25D366] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="tel"
+                          value={newMemberForm.phone}
+                          onChange={(e) =>
+                            setNewMemberForm({ ...newMemberForm, phone: e.target.value })
+                          }
+                          placeholder="Contoh: 6281234567890 atau 081234567890"
+                          className="w-full pl-8 pr-3 py-2 rounded-xl text-xs font-mono bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] focus:outline-none focus:border-[#25D366]"
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   <div className="flex justify-end pt-1">
@@ -2588,73 +2709,314 @@ export default function ArchivistsChamberView({
                       Direktori Siswa &amp; Guru Terdaftar ({filteredMembers.length})
                     </h3>
                     <p className="text-xs text-[#A89F91]">
-                      Seluruh NISN bertipe teks (`TEXT`) menjaga angka nol di awal dan siap dipindai di Transaksi Kilat.
+                      Centang anggota untuk Reset Password massal, atau klik Reset Password / Cetak KTA di setiap baris.
                     </p>
                   </div>
-                  <div className="relative sm:w-72">
-                    <Search className="w-3.5 h-3.5 text-[#D4AF37] absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={memberSearchQuery}
-                      onChange={(e) => setMemberSearchQuery(e.target.value)}
-                      placeholder="Cari NISN, username, nama, jurusan..."
-                      className="w-full pl-8 pr-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] placeholder-[#A89F91]/60 focus:outline-none focus:border-[#D4AF37]"
-                    />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadStudentExcelTemplate('Template_Import_Data_Siswa.xlsx')}
+                      className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#D4AF37]/15 text-[#F4E8C1] border border-[#D4AF37]/40 hover:bg-[#D4AF37]/25 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Template .xlsx</span>
+                    </button>
+                    <div className="relative sm:w-64">
+                      <Search className="w-3.5 h-3.5 text-[#D4AF37] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={memberSearchQuery}
+                        onChange={(e) => setMemberSearchQuery(e.target.value)}
+                        placeholder="Cari NISN, username, nama, jurusan..."
+                        className="w-full pl-8 pr-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1] placeholder-[#A89F91]/60 focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </div>
                   </div>
                 </div>
+
+                {/* BULK RESET PASSWORD ACTION BAR */}
+                {(() => {
+                  const selectedMembersForReset = members.filter(
+                    (m) => selectedResetIds[m.id] && m.role !== 'admin'
+                  );
+                  if (selectedMembersForReset.length === 0) return null;
+                  return (
+                    <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <span className="font-semibold text-[#F4E8C1]">
+                        <strong className="text-amber-300">
+                          {selectedMembersForReset.length} anggota
+                        </strong>{' '}
+                        dipilih untuk aksi massal
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setResetPasswordTargets(selectedMembersForReset)}
+                          className="px-4 py-1.5 rounded-xl text-xs font-cinzel font-bold bg-[#D4AF37] text-[#12100E] hover:bg-amber-400 inline-flex items-center gap-1.5 shadow cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Reset Password Massal ({selectedMembersForReset.length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedResetIds({})}
+                          className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-black/30 text-[#A89F91] hover:text-[#F4E8C1] border border-white/10 cursor-pointer"
+                        >
+                          Batal Pilih
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#D4AF37]/20 text-[#D4AF37] font-cinzel text-[11px] uppercase">
+                        <th className="py-3 px-2 w-10 text-center">
+                          {(() => {
+                            const selectableVisible = filteredMembers.filter(
+                              (m) => m.role !== 'admin'
+                            );
+                            const allSelected =
+                              selectableVisible.length > 0 &&
+                              selectableVisible.every((m) => selectedResetIds[m.id]);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (allSelected) {
+                                    const next = { ...selectedResetIds };
+                                    selectableVisible.forEach((m) => delete next[m.id]);
+                                    setSelectedResetIds(next);
+                                  } else {
+                                    const next = { ...selectedResetIds };
+                                    selectableVisible.forEach((m) => {
+                                      next[m.id] = true;
+                                    });
+                                    setSelectedResetIds(next);
+                                  }
+                                }}
+                                title={
+                                  allSelected
+                                    ? 'Batalkan pilih semua'
+                                    : 'Pilih semua siswa/guru untuk reset massal'
+                                }
+                                className="p-1 text-[#D4AF37] cursor-pointer"
+                              >
+                                {allSelected ? (
+                                  <CheckSquare className="w-4 h-4 text-emerald-400" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-[#A89F91]" />
+                                )}
+                              </button>
+                            );
+                          })()}
+                        </th>
                         <th className="py-3 px-3">NISN / Kode</th>
                         <th className="py-3 px-3">Nama Lengkap</th>
                         <th className="py-3 px-3">Username</th>
                         <th className="py-3 px-3">Peran</th>
-                        <th className="py-3 px-3">Jenjang</th>
-                        <th className="py-3 px-3">Kelas</th>
-                        <th className="py-3 px-3">Jurusan</th>
+                        <th className="py-3 px-3">Kelas &amp; Jurusan</th>
+                        <th className="py-3 px-3">WhatsApp (628xxx)</th>
+                        <th className="py-3 px-3 text-right">Aksi Anggota</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#D4AF37]/10">
-                      {filteredMembers.map((m) => (
-                        <tr key={m.id} className="hover:bg-[#D4AF37]/[0.05] transition-colors">
-                          <td className="py-3 px-3 font-mono font-bold text-emerald-400">
-                            {m.nisn || m.cardCode || '-'}
-                          </td>
-                          <td className="py-3 px-3 font-semibold text-[#F4E8C1]">{m.name}</td>
-                          <td className="py-3 px-3 font-mono text-[#D4AF37]">
-                            @{m.username || m.id}
-                          </td>
-                          <td className="py-3 px-3 uppercase text-[10px]">
-                            <span
-                              className={`px-2 py-0.5 rounded font-bold ${
-                                m.role === 'guru'
-                                  ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30'
-                                  : m.role === 'admin'
-                                  ? 'bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/35'
-                                  : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                              }`}
-                            >
-                              {m.role || 'siswa'}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3 font-semibold text-[#F4E8C1]">
-                            {m.jenjang || 'SMK'}
-                          </td>
-                          <td className="py-3 px-3 text-[#A89F91]">
-                            {m.kelas ? `Kelas ${m.kelas}` : m.level || '-'}
-                          </td>
-                          <td className="py-3 px-3 text-amber-300">
-                            {m.jurusan || 'Semua Jurusan'}
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredMembers.map((m) => {
+                        const isEditingPhone = editingPhoneId === m.id;
+                        const isAdminRow = m.role === 'admin';
+                        const isChecked = Boolean(selectedResetIds[m.id]);
+                        return (
+                          <tr
+                            key={m.id}
+                            className={`transition-colors ${
+                              isChecked ? 'bg-[#D4AF37]/10' : 'hover:bg-[#D4AF37]/[0.05]'
+                            }`}
+                          >
+                            <td className="py-3 px-2 text-center">
+                              {!isAdminRow ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedResetIds((prev) => {
+                                      const next = { ...prev };
+                                      if (next[m.id]) delete next[m.id];
+                                      else next[m.id] = true;
+                                      return next;
+                                    })
+                                  }
+                                  aria-label={`Pilih ${m.name}`}
+                                  className="p-1 cursor-pointer"
+                                >
+                                  {isChecked ? (
+                                    <CheckSquare className="w-4 h-4 text-emerald-400" />
+                                  ) : (
+                                    <Square className="w-4 h-4 text-[#A89F91]" />
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-[#A89F91]">—</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono font-bold text-emerald-400">
+                              {m.nisn || m.cardCode || '-'}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span className="font-semibold text-[#F4E8C1] block">
+                                {m.name}
+                                {m.jenis_kelamin ? (
+                                  <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[#A89F91]">
+                                    {m.jenis_kelamin}
+                                  </span>
+                                ) : null}
+                              </span>
+                              {m.email && (
+                                <span className="text-[10px] text-[#A89F91] block truncate max-w-[180px]">
+                                  {m.email}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono text-[#D4AF37]">
+                              @{m.username || m.id}
+                            </td>
+                            <td className="py-3 px-3 uppercase text-[10px]">
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold ${
+                                  m.role === 'guru'
+                                    ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30'
+                                    : m.role === 'admin'
+                                    ? 'bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/35'
+                                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                }`}
+                              >
+                                {m.role || 'siswa'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3">
+                              <span className="font-semibold text-[#F4E8C1] block">
+                                {m.jenjang || 'SMK'} • {m.kelas ? `Kelas ${m.kelas}` : m.level || '-'}
+                              </span>
+                              <span className="text-[10px] text-amber-300">
+                                {m.jurusan || 'Semua Jurusan'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3">
+                              {isEditingPhone ? (
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="tel"
+                                    value={editingPhoneValue}
+                                    onChange={(e) => setEditingPhoneValue(e.target.value)}
+                                    placeholder="628xxx"
+                                    className="w-32 px-2 py-1 rounded-lg text-[11px] font-mono bg-[#12100E] border border-[#25D366]/60 text-[#F4E8C1]"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isSavingMemberPhone}
+                                    onClick={async () => {
+                                      setIsSavingMemberPhone(true);
+                                      try {
+                                        const normalized = normalizeWhatsAppPhone(editingPhoneValue);
+                                        const res = await api.updateUser(m.id, { phone: normalized });
+                                        onUpdateMember?.(res?.user);
+                                        setEditingPhoneId(null);
+                                        setMemberFormFeedback(
+                                          `Nomor WhatsApp ${m.name} diperbarui menjadi ${res?.user?.phone || '-'}.`
+                                        );
+                                      } catch (err) {
+                                        setMemberFormFeedback(err?.message || 'Gagal menyimpan nomor WA.');
+                                      } finally {
+                                        setIsSavingMemberPhone(false);
+                                      }
+                                    }}
+                                    className="p-1.5 rounded-lg bg-[#25D366]/20 text-[#25D366] border border-[#25D366]/40 cursor-pointer"
+                                    title="Simpan"
+                                  >
+                                    <Save className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPhoneId(null)}
+                                    className="p-1.5 rounded-lg bg-white/5 text-[#A89F91] cursor-pointer"
+                                    title="Batal"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPhoneId(m.id);
+                                    setEditingPhoneValue(m.phone || '');
+                                  }}
+                                  className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-300 hover:underline cursor-pointer"
+                                  title="Klik untuk ubah nomor WhatsApp"
+                                >
+                                  <Phone className="w-3 h-3 text-[#25D366]" />
+                                  <span>{m.phone || 'Tambah No. WA'}</span>
+                                </button>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-right">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                {!isAdminRow && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setResetPasswordTargets([m])}
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 inline-flex items-center gap-1 cursor-pointer"
+                                    title={`Reset password ${m.name}`}
+                                  >
+                                    <KeyRound className="w-3 h-3" />
+                                    <span>Reset Password</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setKtaSelectedMemberId(m.id);
+                                    handleSelectMenu('kta_cards');
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-cinzel font-bold bg-[#D4AF37]/15 text-[#F4E8C1] border border-[#D4AF37]/40 hover:bg-[#D4AF37]/25 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <CreditCard className="w-3 h-3 text-[#D4AF37]" />
+                                  <span>Cetak KTA</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </section>
             </div>
+          )}
+
+          {/* ===============================================================
+              MENU 9B: CETAK KTA DIGITAL (SATUAN & MASSAL A4)
+          =============================================================== */}
+          {activeMenu === 'kta_cards' && (
+            <KtaPrintStudio
+              members={members}
+              initialSelectedId={ktaSelectedMemberId}
+            />
+          )}
+
+          {/* ===============================================================
+              MENU 9C: BUKU TAMU & STATISTIK PENGUNJUNG PERPUSTAKAAN
+          =============================================================== */}
+          {activeMenu === 'visitors' && (
+            <VisitorAnalyticsView onOpenKiosk={onOpenKiosk} />
+          )}
+
+          {/* ===============================================================
+              MENU 9D: SURAT KETERANGAN BEBAS PUSTAKA OTOMATIS
+          =============================================================== */}
+          {activeMenu === 'clearance' && (
+            <AdminClearanceView onLoanFinePaid={onLoanFinePaid} />
           )}
 
           {/* ===============================================================
@@ -3013,8 +3375,38 @@ export default function ArchivistsChamberView({
               </section>
             </div>
           )}
+
+          {/* ===============================================================
+              MENU 12: PENGATURAN IDENTITAS & KOP SURAT SEKOLAH DINAMIS
+          =============================================================== */}
+          {activeMenu === 'school_settings' && (
+            <SchoolSettingsView />
+          )}
+
+          {/* ===============================================================
+              MENU 13: RESET DATA SISTEM & PEMELIHARAAN (FACTORY RESET)
+          =============================================================== */}
+          {activeMenu === 'system_reset' && (
+            <SystemResetView
+              currentUser={currentUser}
+              onResetCompleted={onResetCompleted}
+            />
+          )}
         </main>
       </div>
+
+      {/* MODAL: RESET PASSWORD SISWA (SATUAN / MASSAL) */}
+      <ResetPasswordModal
+        isOpen={resetPasswordTargets.length > 0}
+        members={resetPasswordTargets}
+        onClose={() => setResetPasswordTargets([])}
+        onSuccess={(results) => {
+          setSelectedResetIds({});
+          setMemberFormFeedback(
+            `Berhasil mereset password ${results.length} anggota. Info login siap disalin dari ringkasan.`
+          );
+        }}
+      />
 
       {/* MODAL: PRINTABLE BARCODE & SHELF LABELS */}
       <BarcodeLabelModal
@@ -3034,6 +3426,7 @@ export default function ArchivistsChamberView({
         loan={reminderLoan}
         book={reminderBook}
         member={reminderMember}
+        onMemberPhoneSaved={onUpdateMember}
       />
     </div>
   );

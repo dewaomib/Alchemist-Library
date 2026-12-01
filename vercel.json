@@ -1,6 +1,7 @@
 {
   "version": 2,
   "framework": "vite",
+  "buildCommand": "npx prisma generate && npm run build",
   "rewrites": [
     {
       "source": "/api/(.*)",
