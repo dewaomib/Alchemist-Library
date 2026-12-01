@@ -66,6 +66,12 @@ import {
   validateEmailOptional,
   validateWhatsAppOptional
 } from '../src/utils/studentExcelUtils.js';
+import {
+  mapSibiBookToLibraryPayload,
+  normalizeSibiAssetUrl,
+  SIBI_API_BASE,
+  SIBI_SOURCES
+} from '../src/utils/sibiBookUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -688,6 +694,216 @@ function buildApiRouter() {
     res.json({ books: serialized });
   });
 
+  // LIVE KATALOG RESMI SIBI KEMENDIKDASMEN (KURIKULUM MERDEKA, NONTEKS, K-13)
+  router.get('/books/sibi-catalog', requireRoles('ADMIN'), async (req, res) => {
+    try {
+      const sourceId = String(req.query.source || 'merdeka').trim().toLowerCase();
+      const sourceMeta =
+        SIBI_SOURCES.find((s) => s.id === sourceId) || SIBI_SOURCES[0];
+      const jenjang = String(req.query.jenjang || 'ALL').trim().toUpperCase();
+      const kelas = String(req.query.kelas || 'ALL').trim();
+      const bookType = String(req.query.bookType || 'ALL').trim().toLowerCase();
+      const q = String(req.query.q || '').trim();
+      const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 40));
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+      const defaultStock = Math.max(0, Number(req.query.defaultStock ?? 0));
+
+      const sibiParams = new URLSearchParams();
+      sibiParams.set('limit', String(limit));
+      sibiParams.set('offset', String(offset));
+      sibiParams.set('type_pdf', 'true');
+
+      if (q) sibiParams.set('title', q);
+
+      if (jenjang === 'SMP') sibiParams.set('level_smp', 'true');
+      else if (jenjang === 'SMA') sibiParams.set('level_sma', 'true');
+      else if (jenjang === 'SMK') sibiParams.set('level_smk', 'true');
+      else if (jenjang === 'SD') sibiParams.set('level_sd', 'true');
+
+      if (/^(7|8|9|10|11|12)$/.test(kelas)) {
+        sibiParams.set(`class_${kelas}`, 'true');
+      }
+
+      const upstreamUrl = `${SIBI_API_BASE}/${sourceMeta.endpoint}?${sibiParams.toString()}`;
+      const upstream = await fetch(upstreamUrl, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Alchemist-School-Library/1.0'
+        },
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (!upstream.ok) {
+        return res.status(502).json({
+          error: `Server SIBI Kemendikdasmen mengembalikan status ${upstream.status}. Silakan coba beberapa saat lagi.`
+        });
+      }
+
+      const payload = await upstream.json();
+      const rawResults = Array.isArray(payload?.results) ? payload.results : [];
+
+      let mapped = rawResults
+        .filter((item) => Boolean(item?.attachment))
+        .map((item) =>
+          mapSibiBookToLibraryPayload(item, {
+            preferredJenjang: jenjang,
+            defaultStock,
+            source: sourceMeta.id
+          })
+        );
+
+      // Filter tambahan jenis buku (Buku Siswa vs Panduan Guru) di sisi server
+      if (bookType === 'buku_siswa') {
+        mapped = mapped.filter(
+          (item) =>
+            String(item.sibiBookType || '').toLowerCase() === 'buku_siswa' ||
+            !/panduan guru/i.test(item.title)
+        );
+      } else if (bookType === 'buku_guru') {
+        mapped = mapped.filter(
+          (item) =>
+            String(item.sibiBookType || '').toLowerCase() === 'buku_guru' ||
+            /panduan guru/i.test(item.title)
+        );
+      }
+
+      // Tandai buku yang sudah terdaftar di database perpustakaan sekolah
+      const existingBooks = await prisma.book.findMany({
+        select: { kode_buku: true, link_pdf: true }
+      });
+      const existingCodeSet = new Set(
+        existingBooks.map((b) => String(b.kode_buku || '').toUpperCase())
+      );
+      const existingPdfSet = new Set(
+        existingBooks
+          .map((b) => normalizeSibiAssetUrl(b.link_pdf || '').toLowerCase())
+          .filter(Boolean)
+      );
+
+      const items = mapped.map((item) => ({
+        ...item,
+        alreadyInLibrary:
+          existingCodeSet.has(item.kodeBuku.toUpperCase()) ||
+          (item.pdfUrl ? existingPdfSet.has(item.pdfUrl.toLowerCase()) : false)
+      }));
+
+      return res.json({
+        source: sourceMeta.id,
+        totalSize: Number(payload?.totalSize || items.length),
+        limit,
+        offset,
+        items
+      });
+    } catch (err) {
+      console.error('[SIBI Catalog Error]', err?.message || err);
+      return res.status(502).json({
+        error:
+          'Tidak dapat terhubung ke katalog SIBI Kemendikdasmen saat ini. Anda masih bisa menggunakan tab Batch Link PDF atau Import Excel.'
+      });
+    }
+  });
+
+  // AUTO-FILL METADATA BUKU VIA ISBN (SIBI + OPEN LIBRARY)
+  router.get('/books/isbn-lookup', requireRoles('ADMIN'), async (req, res) => {
+    const rawIsbn = String(req.query.isbn || '').trim();
+    const cleanIsbn = rawIsbn.replace(/[^0-9Xx]/g, '');
+    if (cleanIsbn.length < 10) {
+      return res.status(400).json({
+        error: 'Masukkan nomor ISBN-10 atau ISBN-13 yang valid (minimal 10 digit).'
+      });
+    }
+
+    try {
+      // 1. Coba cari di Open Library terlebih dahulu (luas untuk buku fisik lokal & internasional)
+      const olUrl = `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(
+        cleanIsbn
+      )}&format=json&jscmd=data`;
+      const olRes = await fetch(olUrl, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000)
+      });
+
+      if (olRes.ok) {
+        const olJson = await olRes.json();
+        const entry = olJson?.[`ISBN:${cleanIsbn}`];
+        if (entry?.title) {
+          const yearMatch = String(entry.publish_date || '').match(/\b(19|20)\d{2}\b/);
+          return res.json({
+            found: true,
+            source: 'Open Library',
+            book: {
+              title: String(entry.title || '').trim(),
+              subtitle: String(entry.subtitle || '').trim(),
+              author: Array.isArray(entry.authors)
+                ? entry.authors.map((a) => a?.name).filter(Boolean).join(', ')
+                : '',
+              publisher: Array.isArray(entry.publishers)
+                ? entry.publishers.map((p) => p?.name).filter(Boolean).join(', ')
+                : '',
+              publicationYear: yearMatch ? Number(yearMatch[0]) : 2024,
+              isbn: rawIsbn,
+              pages: Number(entry.number_of_pages) || 240,
+              coverUrl: entry.cover?.large || entry.cover?.medium || entry.cover?.small || '',
+              synopsis:
+                typeof entry.notes === 'string'
+                  ? entry.notes
+                  : entry.notes?.value ||
+                    (Array.isArray(entry.subjects)
+                      ? `Topik: ${entry.subjects
+                          .slice(0, 5)
+                          .map((s) => s?.name)
+                          .filter(Boolean)
+                          .join(', ')}.`
+                      : '')
+            }
+          });
+        }
+      }
+
+      // 2. Fallback: coba Google Books API (bila tidak rate-limited)
+      const gbRes = await fetch(
+        `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(cleanIsbn)}`,
+        { signal: AbortSignal.timeout(6000) }
+      );
+      if (gbRes.ok) {
+        const gbJson = await gbRes.json();
+        const vol = gbJson?.items?.[0]?.volumeInfo;
+        if (vol?.title) {
+          const yearMatch = String(vol.publishedDate || '').match(/\b(19|20)\d{2}\b/);
+          const thumb = String(vol.imageLinks?.thumbnail || vol.imageLinks?.smallThumbnail || '').replace(
+            /^http:/i,
+            'https:'
+          );
+          return res.json({
+            found: true,
+            source: 'Google Books',
+            book: {
+              title: vol.title || '',
+              subtitle: vol.subtitle || '',
+              author: Array.isArray(vol.authors) ? vol.authors.join(', ') : '',
+              publisher: vol.publisher || '',
+              publicationYear: yearMatch ? Number(yearMatch[0]) : 2024,
+              isbn: rawIsbn,
+              pages: Number(vol.pageCount) || 240,
+              coverUrl: thumb,
+              synopsis: vol.description || ''
+            }
+          });
+        }
+      }
+
+      return res.status(404).json({
+        found: false,
+        error: `ISBN "${rawIsbn}" tidak ditemukan di database Open Library / Google Books. Silakan isi detail buku secara manual.`
+      });
+    } catch (err) {
+      return res.status(502).json({
+        found: false,
+        error: 'Gagal menghubungi layanan pencarian ISBN. Pastikan koneksi internet aktif.'
+      });
+    }
+  });
+
   router.post('/books', requireRoles('ADMIN'), async (req, res) => {
     const body = req.body || {};
     const kodeBuku = String(body.kode_buku || body.kodeBuku || '')
@@ -709,7 +925,21 @@ function buildApiRouter() {
       });
     }
 
-    const stok = Math.max(0, Number(body.stok_fisik ?? body.totalStock ?? 1));
+    const rawCover = String(body.link_cover ?? body.coverUrl ?? '').trim();
+    if (rawCover.startsWith('data:')) {
+      const imgCheck = validateImageDataUrl(rawCover, 'Cover Buku');
+      if (!imgCheck.valid) return res.status(400).json({ error: imgCheck.error });
+    }
+    const normalizedCover = rawCover ? normalizeSibiAssetUrl(rawCover) : null;
+    const rawPdf = String(body.link_pdf ?? body.pdfUrl ?? '').trim();
+    const normalizedPdf = rawPdf ? normalizeSibiAssetUrl(rawPdf) : null;
+
+    const totalStock = Math.max(0, Number(body.total_stok ?? body.totalStock ?? body.stok_fisik ?? 0));
+    const stokFisik = Math.max(
+      0,
+      Math.min(totalStock, Number(body.stok_fisik ?? body.availableStock ?? totalStock))
+    );
+
     const created = await prisma.book.create({
       data: {
         kode_buku: kodeBuku,
@@ -723,11 +953,11 @@ function buildApiRouter() {
         jurusan: String(body.jurusan || 'Semua Jurusan').trim(),
         jenis_buku: String(body.jenis_buku || body.jenisBuku || 'Umum').trim(),
         category: String(body.category || 'Literasi & Umum').trim(),
-        stok_fisik: stok,
-        total_stok: stok,
-        link_cover: body.link_cover || body.coverUrl || null,
-        link_pdf: body.link_pdf || body.pdfUrl || null,
-        shelf: body.shelf || 'Rak Baru',
+        stok_fisik: stokFisik,
+        total_stok: totalStock,
+        link_cover: normalizedCover,
+        link_pdf: normalizedPdf,
+        shelf: body.shelf || (totalStock === 0 && normalizedPdf ? 'E-Book Digital' : 'Rak Baru'),
         isbn: body.isbn || null,
         ddc: body.ddc || '000',
         call_number: body.callNumber || null,
@@ -742,8 +972,148 @@ function buildApiRouter() {
     return res.status(201).json({ book: serializeBook(created) });
   });
 
+  router.put('/books/:id', requireRoles('ADMIN'), async (req, res) => {
+    const bookId = String(req.params.id || '').trim();
+    const existing = await prisma.book.findUnique({ where: { id: bookId } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Buku tidak ditemukan di database.' });
+    }
+
+    const body = req.body || {};
+    const nextKode = String(body.kode_buku ?? body.kodeBuku ?? existing.kode_buku)
+      .trim()
+      .toUpperCase();
+    const nextJudul = String(body.judul ?? body.title ?? existing.judul).trim();
+    const nextPenulis = String(body.penulis ?? body.author ?? existing.penulis).trim();
+
+    if (!nextKode || !nextJudul || !nextPenulis) {
+      return res.status(400).json({ error: 'Kode buku, judul, dan penulis wajib diisi.' });
+    }
+
+    if (nextKode !== existing.kode_buku) {
+      const conflict = await prisma.book.findUnique({ where: { kode_buku: nextKode } });
+      if (conflict && conflict.id !== existing.id) {
+        return res.status(409).json({
+          error: `Kode buku "${nextKode}" sudah digunakan oleh "${conflict.judul}".`
+        });
+      }
+    }
+
+    let nextCover = existing.link_cover;
+    if (body.link_cover !== undefined || body.coverUrl !== undefined) {
+      const rawCover = String(body.link_cover ?? body.coverUrl ?? '').trim();
+      if (rawCover.startsWith('data:')) {
+        const imgCheck = validateImageDataUrl(rawCover, 'Cover Buku');
+        if (!imgCheck.valid) return res.status(400).json({ error: imgCheck.error });
+      }
+      nextCover = rawCover ? normalizeSibiAssetUrl(rawCover) : null;
+    }
+
+    let nextPdf = existing.link_pdf;
+    if (body.link_pdf !== undefined || body.pdfUrl !== undefined) {
+      const rawPdf = String(body.link_pdf ?? body.pdfUrl ?? '').trim();
+      nextPdf = rawPdf ? normalizeSibiAssetUrl(rawPdf) : null;
+    }
+
+    const nextTotal =
+      body.total_stok !== undefined || body.totalStock !== undefined
+        ? Math.max(0, Number(body.total_stok ?? body.totalStock ?? 0))
+        : existing.total_stok;
+    const nextAvailable =
+      body.stok_fisik !== undefined || body.availableStock !== undefined
+        ? Math.max(0, Math.min(nextTotal, Number(body.stok_fisik ?? body.availableStock ?? 0)))
+        : Math.min(nextTotal, existing.stok_fisik);
+
+    const updated = await prisma.book.update({
+      where: { id: existing.id },
+      data: {
+        kode_buku: nextKode,
+        judul: nextJudul,
+        subtitle: body.subtitle !== undefined ? body.subtitle || null : existing.subtitle,
+        penulis: nextPenulis,
+        penerbit:
+          body.penerbit !== undefined || body.publisher !== undefined
+            ? String(body.penerbit ?? body.publisher ?? '-').trim() || '-'
+            : existing.penerbit,
+        tahun_terbit:
+          body.tahun_terbit !== undefined || body.publicationYear !== undefined
+            ? Number(body.tahun_terbit ?? body.publicationYear) || existing.tahun_terbit
+            : existing.tahun_terbit,
+        jenjang:
+          body.jenjang !== undefined ? String(body.jenjang || 'Umum').trim() : existing.jenjang,
+        kelas: body.kelas !== undefined ? String(body.kelas || 'Semua').trim() : existing.kelas,
+        jurusan:
+          body.jurusan !== undefined
+            ? String(body.jurusan || 'Semua Jurusan').trim()
+            : existing.jurusan,
+        jenis_buku:
+          body.jenis_buku !== undefined || body.jenisBuku !== undefined
+            ? String(body.jenis_buku ?? body.jenisBuku ?? 'Umum').trim()
+            : existing.jenis_buku,
+        category:
+          body.category !== undefined
+            ? String(body.category || 'Literasi & Umum').trim()
+            : existing.category,
+        total_stok: nextTotal,
+        stok_fisik: nextAvailable,
+        link_cover: nextCover,
+        link_pdf: nextPdf,
+        shelf: body.shelf !== undefined ? String(body.shelf || 'Rak Utama').trim() : existing.shelf,
+        isbn: body.isbn !== undefined ? String(body.isbn || '').trim() || null : existing.isbn,
+        ddc: body.ddc !== undefined ? String(body.ddc || '000').trim() : existing.ddc,
+        pages: body.pages !== undefined ? Number(body.pages) || existing.pages : existing.pages,
+        synopsis: body.synopsis !== undefined ? String(body.synopsis || '').trim() || null : existing.synopsis
+      },
+      include: BOOK_INCLUDE
+    });
+
+    await recordAuditLog(
+      prisma,
+      req.user,
+      'UPDATE_BOOK',
+      `Data buku "${updated.judul}" (${updated.kode_buku}) diperbarui.`,
+      { bookId: updated.id, kode_buku: updated.kode_buku, hasPdf: Boolean(updated.link_pdf) }
+    );
+
+    return res.json({ book: serializeBook(updated) });
+  });
+
+  router.delete('/books/:id', requireRoles('ADMIN'), async (req, res) => {
+    const bookId = String(req.params.id || '').trim();
+    const existing = await prisma.book.findUnique({ where: { id: bookId } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Buku tidak ditemukan di database.' });
+    }
+
+    const activeLoansCount = await prisma.loan.count({
+      where: {
+        bookId: existing.id,
+        status: { in: ['ACTIVE', 'OVERDUE', 'PENDING'] }
+      }
+    });
+    if (activeLoansCount > 0) {
+      return res.status(409).json({
+        error: `Buku "${existing.judul}" tidak dapat dihapus karena masih memiliki ${activeLoansCount} pinjaman aktif/pending. Selesaikan pengembaliannya terlebih dahulu.`
+      });
+    }
+
+    await prisma.book.delete({ where: { id: existing.id } });
+
+    await recordAuditLog(
+      prisma,
+      req.user,
+      'DELETE_BOOK',
+      `Buku "${existing.judul}" (${existing.kode_buku}) dihapus dari katalog.`,
+      { bookId: existing.id, kode_buku: existing.kode_buku }
+    );
+
+    return res.json({ ok: true, deletedId: existing.id });
+  });
+
   router.post('/books/bulk', requireRoles('ADMIN'), async (req, res) => {
     const incoming = Array.isArray(req.body?.books) ? req.body.books : [];
+    const skipExisting = Boolean(req.body?.skipExisting);
+
     if (incoming.length === 0) {
       return res.status(400).json({ error: 'Tidak ada data buku yang dikirim.' });
     }
@@ -764,10 +1134,18 @@ function buildApiRouter() {
         continue;
       }
 
-      const stok = Math.max(0, Number(row.stok_fisik ?? row.availableStock ?? row.totalStock ?? 1));
+      const rawStok = row.stok_fisik ?? row.availableStock ?? row.totalStock;
+      const stok = rawStok === undefined || rawStok === '' ? 0 : Math.max(0, Number(rawStok) || 0);
+      const normalizedCover = normalizeSibiAssetUrl(row.link_cover || row.coverUrl || '') || null;
+      const normalizedPdf = normalizeSibiAssetUrl(row.link_pdf || row.pdfUrl || '') || null;
+
       const existing = await prisma.book.findUnique({ where: { kode_buku: kodeBuku } });
 
       if (existing) {
+        if (skipExisting) {
+          skippedCount += 1;
+          continue;
+        }
         // Append stock tanpa menghapus atau merusak buku lama
         await prisma.book.update({
           where: { kode_buku: kodeBuku },
@@ -783,8 +1161,8 @@ function buildApiRouter() {
             category: String(row.category || existing.category),
             stok_fisik: existing.stok_fisik + stok,
             total_stok: existing.total_stok + stok,
-            link_cover: row.link_cover || row.coverUrl || existing.link_cover,
-            link_pdf: row.link_pdf || row.pdfUrl || existing.link_pdf,
+            link_cover: normalizedCover || existing.link_cover,
+            link_pdf: normalizedPdf || existing.link_pdf,
             shelf: row.shelf || existing.shelf,
             isbn: row.isbn || existing.isbn
           }
@@ -806,9 +1184,9 @@ function buildApiRouter() {
             category: String(row.category || 'Literasi & Umum'),
             stok_fisik: stok,
             total_stok: stok,
-            link_cover: row.link_cover || row.coverUrl || null,
-            link_pdf: row.link_pdf || row.pdfUrl || null,
-            shelf: row.shelf || 'Rak Baru',
+            link_cover: normalizedCover,
+            link_pdf: normalizedPdf,
+            shelf: row.shelf || (stok === 0 && normalizedPdf ? 'E-Book Digital' : 'Rak Baru'),
             isbn: row.isbn || null,
             ddc: row.ddc || '000',
             call_number: row.callNumber || null,
@@ -820,6 +1198,14 @@ function buildApiRouter() {
         insertedCount += 1;
       }
     }
+
+    await recordAuditLog(
+      prisma,
+      req.user,
+      'BULK_IMPORT_BOOKS',
+      `Import massal buku/e-book selesai: ${insertedCount} baru, ${updatedCount} diperbarui, ${skippedCount} dilewati.`,
+      { insertedCount, updatedCount, skippedCount }
+    );
 
     const allBooks = await prisma.book.findMany({
       include: BOOK_INCLUDE,
@@ -846,7 +1232,7 @@ function buildApiRouter() {
     let nextAvailable = existing.stok_fisik;
 
     if (stockType === 'total') {
-      nextTotal = Math.max(1, existing.total_stok + delta);
+      nextTotal = Math.max(0, existing.total_stok + delta);
       if (nextAvailable > nextTotal) nextAvailable = nextTotal;
     } else {
       nextAvailable = Math.max(0, Math.min(nextTotal, existing.stok_fisik + delta));
@@ -2591,6 +2977,8 @@ function buildApiRouter() {
       if (!rawUrl) {
         return res.status(400).json({ error: 'Parameter link_pdf atau url wajib diisi.' });
       }
+
+      rawUrl = normalizeSibiAssetUrl(rawUrl);
 
       let parsedInput;
       try {

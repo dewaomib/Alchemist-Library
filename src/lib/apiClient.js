@@ -86,11 +86,35 @@ export const api = {
       method: 'POST',
       body: book
     }),
-  bulkImportBooks: (books) =>
+  updateBook: (bookId, book) =>
+    apiRequest(`/books/${encodeURIComponent(bookId)}`, {
+      method: 'PUT',
+      body: book
+    }),
+  deleteBook: (bookId) =>
+    apiRequest(`/books/${encodeURIComponent(bookId)}`, {
+      method: 'DELETE'
+    }),
+  bulkImportBooks: (books, options = {}) =>
     apiRequest('/books/bulk', {
       method: 'POST',
-      body: { books }
+      body: {
+        books,
+        skipExisting: Boolean(options.skipExisting)
+      }
     }),
+  searchSibiCatalog: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v != null && v !== '' && v !== 'ALL' && v !== 'All') {
+        query.set(k, String(v));
+      }
+    });
+    const qs = query.toString();
+    return apiRequest(`/books/sibi-catalog${qs ? `?${qs}` : ''}`);
+  },
+  lookupBookByIsbn: (isbn) =>
+    apiRequest(`/books/isbn-lookup?isbn=${encodeURIComponent(String(isbn || '').trim())}`),
   adjustBookStock: (bookId, delta, stockType = 'available') =>
     apiRequest(`/books/${encodeURIComponent(bookId)}/stock`, {
       method: 'PATCH',

@@ -1084,10 +1084,10 @@ export default function App() {
   };
 
   // ==========================================
-  // HANDLER: BULK IMPORT FROM EXCEL (POSTGRESQL APPEND)
+  // HANDLER: BULK IMPORT FROM EXCEL / SIBI / BATCH PDF (POSTGRESQL)
   // ==========================================
-  const handleImportBulkBooks = async (importedRows = []) => {
-    if (!Array.isArray(importedRows) || importedRows.length === 0) return;
+  const handleImportBulkBooks = async (importedRows = [], options = {}) => {
+    if (!Array.isArray(importedRows) || importedRows.length === 0) return null;
 
     setIsImportingBooks(true);
 
@@ -1102,25 +1102,68 @@ export default function App() {
         )
       );
 
-      const res = await api.bulkImportBooks(normalizedRows);
+      const res = await api.bulkImportBooks(normalizedRows, options);
       if (Array.isArray(res?.books)) {
         setBooks(res.books);
         setCatalogBooks(res.books);
       }
 
       showToast(
-        'Import Excel Berhasil Disimpan ke PostgreSQL!',
-        `${res?.insertedCount || 0} judul baru ditambahkan dan ${res?.updatedCount || 0} judul diperbarui (stok di-append).`,
+        'Koleksi Buku & E-Book Berhasil Disimpan!',
+        `${res?.insertedCount || 0} judul baru ditambahkan, ${res?.updatedCount || 0} diperbarui${
+          res?.skippedCount ? `, ${res.skippedCount} dilewati (sudah ada)` : ''
+        }.`,
         'emerald'
+      );
+      return res;
+    } catch (err) {
+      showToast(
+        'Import Buku / E-Book Gagal',
+        err?.message || 'Pastikan data valid & Anda login sebagai Admin.',
+        'purple'
+      );
+      throw err;
+    } finally {
+      setIsImportingBooks(false);
+    }
+  };
+
+  const handleBookSaved = (savedBook, isEdit = false) => {
+    if (!savedBook) return;
+    setBooks((prev) => {
+      const exists = prev.some((b) => b.id === savedBook.id);
+      if (exists) return prev.map((b) => (b.id === savedBook.id ? savedBook : b));
+      return [savedBook, ...prev];
+    });
+    setCatalogBooks((prev) => {
+      const exists = prev.some((b) => b.id === savedBook.id);
+      if (exists) return prev.map((b) => (b.id === savedBook.id ? savedBook : b));
+      return [savedBook, ...prev];
+    });
+    showToast(
+      isEdit ? 'Data Buku / E-Book Diperbarui!' : 'Buku / E-Book Baru Disimpan!',
+      `"${savedBook.title}" (${savedBook.kodeBuku}) berhasil disimpan ke PostgreSQL.`,
+      'emerald'
+    );
+  };
+
+  const handleDeleteBook = async (book) => {
+    if (!book?.id) return;
+    try {
+      await api.deleteBook(book.id);
+      setBooks((prev) => prev.filter((b) => b.id !== book.id));
+      setCatalogBooks((prev) => prev.filter((b) => b.id !== book.id));
+      showToast(
+        'Buku Dihapus dari Katalog',
+        `"${book.title}" (${book.kodeBuku}) telah dihapus dari database perpustakaan.`,
+        'gold'
       );
     } catch (err) {
       showToast(
-        'Import Excel Gagal',
-        err?.message || 'Pastikan format Excel sesuai & Anda login sebagai Admin.',
+        'Gagal Menghapus Buku',
+        err?.message || 'Pastikan buku tidak sedang dipinjam aktif.',
         'purple'
       );
-    } finally {
-      setIsImportingBooks(false);
     }
   };
 
@@ -2526,6 +2569,8 @@ export default function App() {
           newBookForm={newBookForm}
           setNewBookForm={setNewBookForm}
           onAddNewBook={handleAddNewBook}
+          onBookSaved={handleBookSaved}
+          onDeleteBook={handleDeleteBook}
           onImportBulkBooks={handleImportBulkBooks}
           isImporting={isImportingBooks}
           isDatabaseConnected={isDatabaseConnected}

@@ -27,6 +27,11 @@ import {
   STUDENT_GUIDE_SHEET_NAME,
   STUDENT_SHEET_NAME
 } from './studentExcelUtils.js';
+import {
+  mapSibiBookToLibraryPayload,
+  normalizeSibiAssetUrl,
+  parseBatchPdfUrls
+} from './sibiBookUtils.js';
 
 // =========================================================================
 // 1. SCHOOL SETTINGS & DYNAMIC KOP / KTA UTILS
@@ -242,4 +247,73 @@ test('parseAndValidateStudentRows validates required fields, duplicate NISN, WA 
   assert.equal(romawi.jenjang, 'SMK');
   assert.equal(romawi.kelas, '11');
   assert.equal(romawi.jurusan, 'BM');
+});
+
+// =========================================================================
+// 4. SIBI KEMENDIKDASMEN & BATCH PDF URL IMPORTER UTILITIES
+// =========================================================================
+test('normalizeSibiAssetUrl rewrites legacy static kemdikbud/kemendikdasmen hosts to active CDN', () => {
+  assert.equal(
+    normalizeSibiAssetUrl(
+      'https://static.buku.kemdikbud.go.id/content/pdf/bukuteks/kurikulum21/KKA_BS_KLS_10.pdf'
+    ),
+    'https://static-sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/KKA_BS_KLS_10.pdf'
+  );
+  assert.equal(
+    normalizeSibiAssetUrl(
+      'https://files.cloudapp.web.id/buku/BukuPendidikan/Contoh.pdf'
+    ),
+    'https://files.cloudapp.web.id/buku/BukuPendidikan/Contoh.pdf'
+  );
+});
+
+test('mapSibiBookToLibraryPayload maps official SIBI JSON book cleanly into library payload', () => {
+  const mapped = mapSibiBookToLibraryPayload(
+    {
+      id: '3854',
+      title: 'Koding dan Kecerdasan Artifisial untuk SMA/MA Kelas XI',
+      slug: 'koding-xi',
+      image: 'https://static.buku.kemdikbud.go.id/content/image/cover.png',
+      attachment: 'https://static.buku.kemdikbud.go.id/content/pdf/koding_xi.pdf',
+      class: '11',
+      level: 'SMA/MA/SMK/MAK',
+      writer: 'Tim Pusbuk',
+      publisher: 'Pusat Perbukuan',
+      isbn: '978-634-00-2043-4',
+      curriculum: '2025',
+      book_type: 'buku_siswa',
+      subject: 'koding-dan-kecerdasan-artifisial'
+    },
+    { preferredJenjang: 'SMK', defaultStock: 0, source: 'merdeka' }
+  );
+
+  assert.equal(mapped.kodeBuku, 'SIBI-3854');
+  assert.equal(mapped.jenjang, 'SMK');
+  assert.equal(mapped.kelas, '11');
+  assert.equal(mapped.jurusan, 'TKJ');
+  assert.equal(mapped.category, 'Artificers Craft');
+  assert.equal(mapped.totalStock, 0);
+  assert.equal(mapped.publicationYear, 2025);
+  assert.match(mapped.coverUrl, /^https:\/\/static-sc\.cloudapp\.web\.id\//);
+  assert.match(mapped.pdfUrl, /^https:\/\/static-sc\.cloudapp\.web\.id\//);
+});
+
+test('parseBatchPdfUrls parses multiple lines with custom titles, auto-detects class, and rejects duplicates/invalid lines', () => {
+  const input = [
+    'Matematika Kelas 10 | https://drive.google.com/file/d/abc123/view',
+    'https://static.buku.kemdikbud.go.id/content/pdf/IPA_SMP_KLS_8.pdf',
+    'https://drive.google.com/file/d/abc123/view',
+    'bukan-link-valid'
+  ].join('\n');
+
+  const rows = parseBatchPdfUrls(input, { jenjang: 'SMK', kelas: '10', defaultStock: 0 });
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].isValid, true);
+  assert.equal(rows[0].title, 'Matematika Kelas 10');
+  assert.equal(rows[1].isValid, true);
+  assert.equal(rows[1].jenjang, 'SMP');
+  assert.equal(rows[1].kelas, '8');
+  assert.match(rows[1].pdfUrl, /^https:\/\/static-sc\.cloudapp\.web\.id\//);
+  assert.equal(rows[2].isValid, false); // duplicate URL
+  assert.equal(rows[3].isValid, false); // invalid URL
 });

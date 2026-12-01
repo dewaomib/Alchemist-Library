@@ -311,6 +311,7 @@
 /* Dark tinted status cards/badges -> Clean soft modern tints */
 [data-theme="modern"] .bg-emerald-950,
 [data-theme="modern"] .bg-emerald-950\/20,
+[data-theme="modern"] .bg-emerald-950\/30,
 [data-theme="modern"] .bg-emerald-950\/35,
 [data-theme="modern"] .bg-emerald-950\/40,
 [data-theme="modern"] .bg-emerald-950\/60,
@@ -425,6 +426,11 @@
 [data-theme="modern"] .hover\:bg-emerald-500\/25:hover,
 [data-theme="modern"] .hover\:bg-emerald-500\/30:hover {
   background-color: #D1FAE5 !important;
+}
+
+[data-theme="modern"] .hover\:bg-emerald-400:hover {
+  background-color: #047857 !important;
+  color: #FFFFFF !important;
 }
 
 [data-theme="modern"] .hover\:bg-rose-500\/25:hover,
@@ -599,6 +605,7 @@
 [data-theme="modern"] .border-emerald-500\/40,
 [data-theme="modern"] .border-emerald-500\/45,
 [data-theme="modern"] .border-emerald-500\/50,
+[data-theme="modern"] .border-emerald-500\/60,
 [data-theme="modern"] .border-emerald-400\/60 {
   border-color: #6EE7B7 !important;
 }
@@ -627,11 +634,14 @@
 [data-theme="modern"] .border-purple-500\/30,
 [data-theme="modern"] .border-purple-500\/35,
 [data-theme="modern"] .border-purple-500\/40,
+[data-theme="modern"] .border-purple-500\/45,
+[data-theme="modern"] .border-purple-500\/50,
 [data-theme="modern"] .border-purple-400\/60 {
   border-color: #C4B5FD !important;
 }
 
 [data-theme="modern"] .border-sky-500\/30,
+[data-theme="modern"] .border-sky-500\/35,
 [data-theme="modern"] .border-sky-500\/40,
 [data-theme="modern"] .border-sky-400 {
   border-color: #93C5FD !important;

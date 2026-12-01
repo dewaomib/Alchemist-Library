@@ -56,7 +56,9 @@ import {
   Download,
   CheckSquare,
   Square,
-  AlertTriangle
+  AlertTriangle,
+  CloudDownload,
+  Pencil
 } from 'lucide-react';
 import { PRESET_USERS } from './RoleSwitcherBar';
 import ThemeToggle from './ThemeToggle';
@@ -74,6 +76,8 @@ import AdminClearanceView from './AdminClearanceView';
 import SchoolSettingsView from './SchoolSettingsView';
 import SystemResetView from './SystemResetView';
 import ResetPasswordModal from './ResetPasswordModal';
+import SibiEbookImporterView from './SibiEbookImporterView';
+import BookEditorModal from './BookEditorModal';
 import { api } from '../lib/apiClient';
 import { normalizeWhatsAppPhone } from '../services/whatsappService';
 import { downloadStudentExcelTemplate } from '../utils/studentExcelUtils';
@@ -140,10 +144,17 @@ const MENU_GROUPS = [
     items: [
       {
         id: 'inventory',
-        label: 'Data Buku & Kurikulum',
+        label: 'Data Buku & E-Book',
         shortLabel: 'Data Buku',
         icon: BookMarked,
-        description: 'Manajemen stok fisik, pendaftaran buku baru, dan pemetaan SMP, SMA, SMK (TKJ, BM, TKR/TR)'
+        description: 'Tambah, edit, hapus buku fisik & e-book (termasuk Auto-Fill ISBN & Upload Cover), serta atur stok rak'
+      },
+      {
+        id: 'sibi_import',
+        label: 'Ambil E-Book Kemendikdasmen',
+        shortLabel: 'SIBI E-Book',
+        icon: CloudDownload,
+        description: 'Import 1-klik ratusan e-book resmi Kurikulum Merdeka & Literasi dari SIBI Kemendikdasmen atau Batch Link PDF'
       },
       {
         id: 'import_excel',
@@ -250,6 +261,8 @@ export default function ArchivistsChamberView({
   newBookForm,
   setNewBookForm,
   onAddNewBook,
+  onBookSaved,
+  onDeleteBook,
   onImportBulkBooks,
   isImporting = false,
   isDatabaseConnected = true,
@@ -292,6 +305,9 @@ export default function ArchivistsChamberView({
   const [inventoryJenjangFilter, setInventoryJenjangFilter] = useState('All');
   const [inventoryJurusanFilter, setInventoryJurusanFilter] = useState('All');
   const [showAddBookForm, setShowAddBookForm] = useState(false);
+  const [isBookEditorOpen, setIsBookEditorOpen] = useState(false);
+  const [editingBook, setEditingBook] = useState(null);
+  const [confirmDeleteBookId, setConfirmDeleteBookId] = useState(null);
 
   // Circulation filter
   const [circulationFilter, setCirculationFilter] = useState('all'); // 'all' | 'overdue' | 'due_soon' | 'active'
@@ -2092,16 +2108,30 @@ export default function ArchivistsChamberView({
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setShowAddBookForm((prev) => !prev)}
-                      className="px-3.5 py-2 rounded-xl text-xs font-cinzel font-bold bg-[#12100E] text-[#F4E8C1] border border-[#D4AF37]/50 hover:bg-[#D4AF37]/15 hover:border-[#D4AF37] transition-all flex items-center gap-1.5 cursor-pointer"
+                      onClick={() => {
+                        setEditingBook(null);
+                        setIsBookEditorOpen(true);
+                      }}
+                      className="px-4 py-2.5 rounded-xl text-xs font-cinzel font-bold bg-[#D4AF37] text-[#12100E] hover:bg-amber-400 transition-all flex items-center gap-1.5 shadow-lg cursor-pointer"
                     >
-                      <Plus className="w-4 h-4 text-[#D4AF37]" />
-                      <span>Tambah Buku Manual</span>
+                      <Plus className="w-4 h-4" />
+                      <span>Tambah Buku &amp; E-Book</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleSelectMenu('import_excel')}
-                      className="px-3.5 py-2 rounded-xl text-xs font-cinzel font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-all flex items-center gap-1.5 cursor-pointer"
+                      onClick={() => handleSelectMenu('sibi_import')}
+                      className="px-3.5 py-2.5 rounded-xl text-xs font-cinzel font-bold bg-purple-500/20 text-purple-200 border border-purple-500/45 hover:bg-purple-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CloudDownload className="w-4 h-4" />
+                      <span>Ambil E-Book Kemendikdasmen</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExcelImportInitialType('books');
+                        handleSelectMenu('import_excel');
+                      }}
+                      className="px-3.5 py-2.5 rounded-xl text-xs font-cinzel font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-all flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5" />
                       <span>Import Excel</span>
@@ -2263,48 +2293,97 @@ export default function ArchivistsChamberView({
                               </div>
                             </td>
                             <td className="py-3.5 px-3 text-center">
-                              {book.pdfUrl ? (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/35">
-                                  Ada PDF
+                              {book.pdfUrl && Number(book.totalStock || 0) === 0 ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/35 whitespace-nowrap">
+                                  E-Book Murni
+                                </span>
+                              ) : book.pdfUrl ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/35 whitespace-nowrap">
+                                  Fisik + E-Book
                                 </span>
                               ) : (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-800/70 text-[#A89F91] border border-[#D4AF37]/20">
-                                  Fisik
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-800/70 text-[#A89F91] border border-[#D4AF37]/20 whitespace-nowrap">
+                                  Hanya Fisik
                                 </span>
                               )}
                             </td>
                             <td className="py-3.5 px-3 text-right">
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                {book.pdfUrl && onOpenPdfViewer && (
+                              {confirmDeleteBookId === book.id ? (
+                                <div className="inline-flex items-center justify-end gap-1.5 bg-rose-950/40 border border-rose-500/40 rounded-lg px-2 py-1">
+                                  <span className="text-[10px] text-rose-200 font-semibold">
+                                    Hapus?
+                                  </span>
                                   <button
                                     type="button"
-                                    onClick={() => onOpenPdfViewer(book)}
-                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-cinzel font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/35 hover:bg-purple-500/25 transition-all flex items-center gap-1 cursor-pointer"
+                                    onClick={() => setConfirmDeleteBookId(null)}
+                                    className="px-2 py-0.5 rounded bg-black/40 text-[#F4E8C1] text-[10px] cursor-pointer"
                                   >
-                                    <BookOpen className="w-3 h-3" />
-                                    PDF
+                                    Batal
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => openLabelModal(book.id)}
-                                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-cinzel font-semibold bg-[#D4AF37]/15 text-[#F4E8C1] border border-[#D4AF37]/35 hover:bg-[#D4AF37]/25 transition-all flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Printer className="w-3 h-3 text-[#D4AF37]" />
-                                  Label
-                                </button>
-                                {onInspectBook && (
                                   <button
                                     type="button"
-                                    onClick={() => onInspectBook(book.id)}
-                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-black/40 text-[#F4E8C1] border border-white/10 hover:border-[#D4AF37]/40 transition-all flex items-center gap-1 cursor-pointer"
-                                    title="Buka Detail & Moderasi Buku"
+                                    onClick={async () => {
+                                      await onDeleteBook?.(book);
+                                      setConfirmDeleteBookId(null);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-500 cursor-pointer"
                                   >
-                                    <Eye className="w-3 h-3 text-[#D4AF37]" />
-                                    Detail
+                                    Ya, Hapus
                                   </button>
-                                )}
-                              </div>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                  {book.pdfUrl && onOpenPdfViewer && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenPdfViewer(book)}
+                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-cinzel font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/35 hover:bg-purple-500/25 transition-all flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <BookOpen className="w-3 h-3" />
+                                      PDF
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBook(book);
+                                      setIsBookEditorOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25 transition-all flex items-center gap-1 cursor-pointer"
+                                    title="Edit Metadata & Link E-Book"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openLabelModal(book.id)}
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-cinzel font-semibold bg-[#D4AF37]/15 text-[#F4E8C1] border border-[#D4AF37]/35 hover:bg-[#D4AF37]/25 transition-all flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Printer className="w-3 h-3 text-[#D4AF37]" />
+                                    Label
+                                  </button>
+                                  {onInspectBook && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onInspectBook(book.id)}
+                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-black/40 text-[#F4E8C1] border border-white/10 hover:border-[#D4AF37]/40 transition-all flex items-center gap-1 cursor-pointer"
+                                      title="Buka Detail & Moderasi Buku"
+                                    >
+                                      <Eye className="w-3 h-3 text-[#D4AF37]" />
+                                      Detail
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteBookId(book.id)}
+                                    className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 transition-all cursor-pointer"
+                                    title="Hapus Buku"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );
@@ -2314,6 +2393,17 @@ export default function ArchivistsChamberView({
                 </div>
               </section>
             </div>
+          )}
+
+          {/* ===============================================================
+              MENU 6B: AMBIL E-BOOK RESMI SIBI KEMENDIKDASMEN & BATCH LINK PDF
+          =============================================================== */}
+          {activeMenu === 'sibi_import' && (
+            <SibiEbookImporterView
+              onImportBooks={onImportBulkBooks}
+              onOpenPdfViewer={onOpenPdfViewer}
+              isImporting={isImporting}
+            />
           )}
 
           {/* ===============================================================
@@ -3394,6 +3484,17 @@ export default function ArchivistsChamberView({
           )}
         </main>
       </div>
+
+      {/* MODAL: TAMBAH & EDIT BUKU / E-BOOK (AUTO-FILL ISBN + UPLOAD COVER + MODE DIGITAL MURNI) */}
+      <BookEditorModal
+        isOpen={isBookEditorOpen}
+        editingBook={editingBook}
+        onClose={() => {
+          setIsBookEditorOpen(false);
+          setEditingBook(null);
+        }}
+        onSaved={onBookSaved}
+      />
 
       {/* MODAL: RESET PASSWORD SISWA (SATUAN / MASSAL) */}
       <ResetPasswordModal
