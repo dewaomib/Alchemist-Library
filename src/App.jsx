@@ -55,6 +55,7 @@ import ReadingLogModal from './components/ReadingLogModal';
 import ClassLeaderboard from './components/ClassLeaderboard';
 import VisitorKioskView from './components/VisitorKioskView';
 import ClearanceVerifyModal from './components/ClearanceVerifyModal';
+import AstralLibrarianWidget from './components/AstralLibrarianWidget';
 import { getDigitalTomeContent } from './data/digitalTomesContent';
 import {
   enrichBook,
@@ -440,11 +441,18 @@ export default function App() {
     }
   };
 
-  // 3-Role Authentication State (Admin, Guru, Siswa) via PostgreSQL HTTP-Only Cookie
+  // 4-Mode Authentication State (Admin, Guru, Siswa, + Tamu Guest Mode) via PostgreSQL HTTP-Only Cookie
   const [currentUser, setCurrentUser] = useState(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [isGatekeeperOpen, setIsGatekeeperOpen] = useState(false);
   const [readingBook, setReadingBook] = useState(null);
+
+  // Dual-AI Assistant State (The Astral Librarian for Siswa / Guru / Tamu + E-Grimoire Companion)
+  const [isAstralOpen, setIsAstralOpen] = useState(false);
+  const [astralReaderContext, setAstralReaderContext] = useState(null);
+
+  const isGuestUser = !currentUser || currentUser.role === 'tamu' || Boolean(currentUser.isGuest);
+  const effectiveRole = isGuestUser ? 'tamu' : currentUser.role;
 
   // PostgreSQL + Prisma Live State
   const [books, setBooks] = useState([]);
@@ -712,7 +720,11 @@ export default function App() {
       setServerLeaderboard(leaderboardRes?.leaderboard || []);
       setIsDatabaseConnected(true);
 
-      if (activeUser) {
+      const isAuthenticated = Boolean(
+        activeUser && activeUser.role !== 'tamu' && !activeUser.isGuest
+      );
+
+      if (isAuthenticated) {
         const requests = [api.getLoans(), api.getReadingLogs()];
         const canFetchUsers = activeUser.role === 'admin' || activeUser.role === 'guru';
         if (canFetchUsers) {
@@ -819,9 +831,36 @@ export default function App() {
     books
   ]);
 
-  // Role Switcher & Login Handler
+  // Role Switcher & Login Handler (Admin, Guru, Siswa, dan Tamu / Guest Mode)
   const handleSwitchRole = async (targetUser) => {
     if (!targetUser) return;
+
+    // Mode Tamu (Pengunjung Umum — Tanpa Login)
+    if (targetUser.role === 'tamu' || targetUser.isGuest) {
+      if (!isGuestUser) {
+        try {
+          await api.logout();
+        } catch {
+          // Abaikan error network saat keluar dari sesi sebelumnya
+        }
+      }
+      setCurrentUser(PRESET_USERS.tamu);
+      setStudentXp(0);
+      setLoans([]);
+      setReadingLogs([]);
+      setMembers([]);
+      if (activeTab === 'sanctum' || activeTab === 'mentor' || activeTab === 'archivist') {
+        setActiveTab('hall');
+      }
+      await syncDatabaseData(null, false);
+      showToast(
+        'Mode Tamu Aktif (Pengunjung Umum)',
+        'Anda dapat menjelajahi katalog, membaca cuplikan buku digital, dan bertanya kepada AI The Astral Librarian tanpa perlu login.',
+        'purple'
+      );
+      return;
+    }
+
     let authenticatedUser = targetUser;
 
     // Jika berasal dari tombol Quick Login (memiliki password preset), autentikasi resmi ke POST /api/auth/login
@@ -847,6 +886,8 @@ export default function App() {
     setStudentXp(Number(authenticatedUser.xp || 0));
 
     if (authenticatedUser.role === 'admin') {
+      setIsAstralOpen(false);
+      setAstralReaderContext(null);
       setActiveTab('archivist');
     } else if (authenticatedUser.role === 'guru') {
       if (activeTab === 'sanctum' || activeTab === 'archivist') {
@@ -1271,10 +1312,10 @@ export default function App() {
   // HANDLER: REQUEST PHYSICAL LOAN (SISWA ACTION -> POSTGRESQL)
   // ==========================================
   const handleRequestStudentLoan = async (book) => {
-    if (!currentUser) {
+    if (isGuestUser) {
       showToast(
-        'Masuk Terlebih Dahulu',
-        'Silakan masuk dengan Username & Password Anda untuk mengajukan peminjaman.',
+        'Login sebagai Siswa / Guru untuk Pinjam Fisik',
+        `Mode Tamu dapat menjelajahi katalog & membaca versi digital "${book?.title || 'buku ini'}". Untuk meminjam buku fisik, silakan masuk sebagai Siswa atau Guru terlebih dahulu.`,
         'purple'
       );
       setIsGatekeeperOpen(true);
@@ -1433,8 +1474,12 @@ export default function App() {
   // HANDLER: OPEN & SUBMIT GLS READING LOG (POSTGRESQL)
   // ==========================================
   const handleOpenReadingLog = (book) => {
-    if (!currentUser) {
-      showToast('Masuk Terlebih Dahulu', 'Login untuk menulis Jurnal Literasi GLS.', 'purple');
+    if (isGuestUser) {
+      showToast(
+        'Masuk sebagai Siswa untuk Jurnal Literasi',
+        'Silakan masuk dengan akun Siswa untuk menulis & menyimpan Jurnal Literasi GLS.',
+        'purple'
+      );
       setIsGatekeeperOpen(true);
       return;
     }
@@ -1651,7 +1696,7 @@ export default function App() {
     let updatedXp = studentXp + xpReward;
     const nextBooksRead = booksReadCount + 1;
 
-    if (currentUser) {
+    if (!isGuestUser) {
       try {
         const res = await api.addXp(xpReward);
         if (res?.user) {
@@ -1665,8 +1710,12 @@ export default function App() {
     setBooksReadCount(nextBooksRead);
 
     showToast(
-      `Astral Grimoire Selesai! (+${xpReward} XP)`,
-      `Kamu telah menuntaskan pembacaan digital "${book.title}". Pemahaman arkanummu bertambah pesat!`,
+      isGuestUser
+        ? 'Bacaan Cuplikan Digital Selesai!'
+        : `Astral Grimoire Selesai! (+${xpReward} XP)`,
+      isGuestUser
+        ? `Terima kasih telah membaca "${book.title}" dalam Mode Tamu. Masuk sebagai Siswa untuk menyimpan XP & meminjam fisik!`
+        : `Kamu telah menuntaskan pembacaan digital "${book.title}". Pemahaman arkanummu bertambah pesat!`,
       'gold'
     );
   };
@@ -1761,9 +1810,13 @@ export default function App() {
   const handleSubmitDetailReview = async (e) => {
     e.preventDefault();
     if (!inspectedBook) return;
-    if (!currentUser) {
+    if (isGuestUser) {
       setIsGatekeeperOpen(true);
-      showToast('Perlu Masuk Akun', 'Silakan masuk terlebih dahulu untuk mengirim ulasan dan rating.', 'gold');
+      showToast(
+        'Masuk Akun untuk Mengirim Ulasan',
+        'Silakan masuk sebagai Siswa atau Guru untuk mengirim ulasan dan rating buku.',
+        'gold'
+      );
       return;
     }
 
@@ -1876,7 +1929,7 @@ export default function App() {
     );
 
     let updatedXp = studentXp + quest.xpReward;
-    if (currentUser) {
+    if (!isGuestUser) {
       try {
         const res = await api.addXp(quest.xpReward);
         if (res?.user) {
@@ -2421,7 +2474,7 @@ export default function App() {
 
                   <ThemeToggle compact />
 
-                  {currentUser ? (
+                  {!isGuestUser ? (
                     <button
                       onClick={() => {
                         if (currentUser?.role === 'admin') setActiveTab('archivist');
@@ -2465,13 +2518,19 @@ export default function App() {
                       </div>
                     </button>
                   ) : (
-                    <button
-                      onClick={() => setIsGatekeeperOpen(true)}
-                      className="px-3.5 py-2 rounded-xl border border-[#D4AF37]/60 bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-xs font-cinzel font-bold text-[#F4E8C1] transition-all flex items-center gap-2"
-                    >
-                      <KeyRound className="w-3.5 h-3.5 text-[#D4AF37]" />
-                      <span>Masuk Akun</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-purple-500/15 text-purple-200 border border-purple-500/35">
+                        <Compass className="w-3.5 h-3.5 text-purple-300" />
+                        <span>Mode Tamu</span>
+                      </span>
+                      <button
+                        onClick={() => setIsGatekeeperOpen(true)}
+                        className="px-3.5 py-2 rounded-xl border border-[#D4AF37]/60 bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-xs font-cinzel font-bold text-[#F4E8C1] transition-all flex items-center gap-2 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Masuk Akun</span>
+                      </button>
+                    </div>
                   )}
 
                   <button
@@ -2492,7 +2551,7 @@ export default function App() {
           MAGICAL SCROLL TOAST NOTIFICATION
       ========================================== */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-[60] max-w-md animate-bounce">
+        <div className="fixed top-20 right-5 z-[85] max-w-md animate-bounce">
           <div
             className="p-4 rounded-xl shadow-2xl border flex items-start gap-3"
             style={{
@@ -2601,6 +2660,7 @@ export default function App() {
           onLoanFinePaid={handleLoanFinePaid}
           onOpenKiosk={openKioskMode}
           onResetCompleted={() => syncDatabaseData(currentUser, true)}
+          quests={quests}
           ingredientsList={INGREDIENTS}
           schoolsList={SCHOOLS_OF_LORE}
         />
@@ -2627,7 +2687,7 @@ export default function App() {
                   <div className="lg:col-span-7 space-y-5">
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30">
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>GRAND ARCHIVE OF SCHOLARS • SISTEM 3 ROLE</span>
+                      <span>GRAND ARCHIVE OF SCHOLARS • DUAL-AI &amp; 4 MODE AKSES</span>
                     </div>
 
                     <h1 className="font-cinzel text-3xl sm:text-4xl lg:text-5xl font-bold leading-tight gold-gradient-text">
@@ -4195,7 +4255,7 @@ export default function App() {
               </div>
 
               {/* Form Tulis Ulasan & Rating Langsung di Detail Buku */}
-              {currentUser && (
+              {!isGuestUser ? (
                 <form
                   onSubmit={handleSubmitDetailReview}
                   className="p-3.5 rounded-xl bg-[#12100E] border border-[#D4AF37]/25 space-y-2.5"
@@ -4241,6 +4301,22 @@ export default function App() {
                     </button>
                   </div>
                 </form>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-purple-200">
+                    Anda sedang dalam <strong>Mode Tamu</strong>. Masuk sebagai Siswa/Guru untuk menulis ulasan dan meminjam fisik.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedBookId(null);
+                      setIsGatekeeperOpen(true);
+                    }}
+                    className="px-3 py-1.5 rounded-lg font-cinzel font-bold text-[11px] bg-[#D4AF37] text-[#12100E] hover:bg-amber-400 cursor-pointer"
+                  >
+                    Masuk Akun
+                  </button>
+                </div>
               )}
             </div>
 
@@ -4483,12 +4559,50 @@ export default function App() {
       <EGrimoireReaderModal
         book={readingBook}
         isOpen={Boolean(readingBook)}
-        onClose={() => setReadingBook(null)}
+        onClose={() => {
+          setReadingBook(null);
+          setAstralReaderContext(null);
+        }}
         onFinishReading={handleFinishDigitalReading}
         currentUser={currentUser}
         showToast={showToast}
         onOpenPdfViewer={(targetBook) => setPdfViewerBook(targetBook)}
+        onAskBookAI={(readerCtx) => {
+          setAstralReaderContext(readerCtx);
+          setIsAstralOpen(true);
+        }}
       />
+
+      {/* ==========================================
+          AI #2: THE ASTRAL LIBRARIAN (SISWA, GURU & TAMU ONLY — HIDDEN FOR ADMIN)
+      ========================================== */}
+      {effectiveRole !== 'admin' && (
+        <AstralLibrarianWidget
+          isOpen={isAstralOpen}
+          onOpenChange={setIsAstralOpen}
+          role={effectiveRole}
+          books={books}
+          loans={loans}
+          quests={quests}
+          schoolSettings={schoolSettings}
+          readerContext={astralReaderContext}
+          onClearReaderContext={() => setAstralReaderContext(null)}
+          onInspectBook={(bookId) => {
+            setReadingBook(null);
+            setAstralReaderContext(null);
+            setModerationConfirm(null);
+            setInspectedBookId(bookId);
+          }}
+          onOpenReader={(targetBook) => {
+            setReadingBook(targetBook);
+          }}
+          onOpenPdfViewer={(targetBook) => {
+            setReadingBook(null);
+            setPdfViewerBook(targetBook);
+          }}
+          onPromptLogin={() => setIsGatekeeperOpen(true)}
+        />
+      )}
 
       {/* ==========================================
           MODAL 6: FULLSCREEN PDF E-BOOK VIEWER
@@ -4525,7 +4639,7 @@ export default function App() {
               {schoolSettings?.nama_perpustakaan || 'Pustaka Agung Alkemis'} ✦
             </p>
             <p>
-              Platform Perpustakaan Digital Sekolah • Sistem 3 Role (Siswa, Guru, Admin)
+              Platform Perpustakaan Digital Sekolah • Dual-AI &amp; 4 Mode Akses (Siswa, Guru, Admin &amp; Tamu)
             </p>
           </div>
         </footer>

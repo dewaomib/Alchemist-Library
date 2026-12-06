@@ -1,5 +1,14 @@
 import React from 'react';
-import { Crown, GraduationCap, Shield, LogIn, LogOut, Sparkles, Database } from 'lucide-react';
+import {
+  Crown,
+  GraduationCap,
+  Shield,
+  Compass,
+  LogIn,
+  LogOut,
+  Sparkles,
+  Database
+} from 'lucide-react';
 
 export const PRESET_USERS = {
   admin: {
@@ -39,6 +48,17 @@ export const PRESET_USERS = {
     jurusan: 'TKJ',
     class: 'SMK Kelas 10 TKJ 1',
     avatar: '⚔️'
+  },
+  tamu: {
+    id: 'guest-visitor',
+    username: 'tamu',
+    name: 'Tamu (Pengunjung Umum)',
+    role: 'tamu',
+    isGuest: true,
+    title: 'Pengunjung Umum • Mode Tamu',
+    class: 'Jelajah Katalog & Baca Digital',
+    avatar: '🧭',
+    color: '#A78BFA'
   }
 };
 
@@ -81,8 +101,20 @@ export default function RoleSwitcherBar({
         'bg-emerald-500/20 text-emerald-200 border-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.25)]',
       idleStyle:
         'text-stone-400 border-stone-700/70 hover:text-emerald-300 hover:border-emerald-500/40'
+    },
+    {
+      key: 'tamu',
+      label: 'Tamu',
+      sub: 'Pengunjung Umum',
+      icon: Compass,
+      activeStyle:
+        'bg-purple-500/20 text-purple-200 border-purple-400 shadow-[0_0_12px_rgba(168,85,247,0.25)]',
+      idleStyle:
+        'text-stone-400 border-stone-700/70 hover:text-purple-300 hover:border-purple-500/40'
     }
   ];
+
+  const isGuestSession = !currentUser || currentUser.role === 'tamu' || currentUser.isGuest;
 
   return (
     <div className="bg-[#0D0B09] border-b border-amber-500/25 px-3 sm:px-6 py-2 relative z-40">
@@ -92,9 +124,11 @@ export default function RoleSwitcherBar({
             <Sparkles className="w-3 h-3" /> Quick Login Uji Role
           </span>
           <span className="hidden md:inline text-stone-400">
-            Sesi aktif PostgreSQL:
+            Sesi aktif:
             <strong className="ml-1.5 text-amber-200">
-              {currentUser ? `${currentUser.name} (@${currentUser.username})` : 'Tamu (Belum Login)'}
+              {!isGuestSession
+                ? `${currentUser.name} (@${currentUser.username})`
+                : 'Tamu (Pengunjung Umum — Tanpa Login)'}
             </strong>
           </span>
         </div>
@@ -103,7 +137,9 @@ export default function RoleSwitcherBar({
           {presets.map((item) => {
             const preset = PRESET_USERS[item.key];
             const Icon = item.icon;
-            const isActive = currentUser?.role === preset.role;
+            const isActive = preset.isGuest
+              ? isGuestSession
+              : !isGuestSession && currentUser?.role === preset.role;
 
             return (
               <button
@@ -114,7 +150,11 @@ export default function RoleSwitcherBar({
                 className={`px-2.5 py-1 rounded-md border flex items-center gap-1.5 font-medium transition-all cursor-pointer disabled:opacity-60 ${
                   isActive ? item.activeStyle : item.idleStyle
                 }`}
-                title={`Masuk DB PostgreSQL sebagai ${preset.name} (${preset.username})`}
+                title={
+                  preset.isGuest
+                    ? 'Jelajahi katalog, baca cuplikan buku digital & tanya AI tanpa login'
+                    : `Masuk DB PostgreSQL sebagai ${preset.name} (${preset.username})`
+                }
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{item.label}</span>
@@ -132,10 +172,10 @@ export default function RoleSwitcherBar({
             title="Masuk atau Daftar menggunakan Username & Password"
           >
             <LogIn className="w-3.5 h-3.5 text-purple-300" />
-            <span>{currentUser ? 'Ganti Akun' : 'Masuk / Daftar'}</span>
+            <span>{!isGuestSession ? 'Ganti Akun' : 'Masuk / Daftar'}</span>
           </button>
 
-          {currentUser && onLogout && (
+          {!isGuestSession && onLogout && (
             <button
               type="button"
               onClick={onLogout}

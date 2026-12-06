@@ -25,6 +25,16 @@ import {
   validateSchoolImageFile
 } from '../utils/schoolSettingsUtils';
 import { inferBookCategory } from '../utils/sibiBookUtils';
+import { generateBookDetailsWithAI } from '../lib/libraryAI';
+
+const ALCHEMY_INGREDIENT_OPTIONS = [
+  { id: 'shadow', label: '☽ Shadow Mist', tag: 'Misteri' },
+  { id: 'spark', label: '☉ Solar Spark', tag: 'Sains' },
+  { id: 'wind', label: '🜁 Zephyr Wind', tag: 'Petualangan' },
+  { id: 'wisdom', label: '🜃 Ancient Wisdom', tag: 'Sejarah' },
+  { id: 'ember', label: '🜂 Phoenix Ember', tag: 'Inspirasi' },
+  { id: 'craft', label: '✧ Artificer Rune', tag: 'Logika/Tekno' }
+];
 
 const CATEGORY_OPTIONS = [
   { id: 'Alchemy', label: 'Alchemy (Sains & Matematika)' },
@@ -48,6 +58,7 @@ function buildInitialState(editingBook = null) {
     return {
       kodeBuku: editingBook.kodeBuku || editingBook.kode_buku || '',
       title: editingBook.title || editingBook.judul || '',
+      subtitle: editingBook.subtitle || '',
       author: editingBook.author || editingBook.penulis || '',
       publisher: editingBook.publisher || editingBook.penerbit || '',
       publicationYear: Number(editingBook.publicationYear || editingBook.tahun_terbit) || 2024,
@@ -57,6 +68,10 @@ function buildInitialState(editingBook = null) {
       jurusan: editingBook.jurusan || 'Semua Jurusan',
       jenisBuku: editingBook.jenisBuku || editingBook.jenis_buku || 'Buku Paket Wajib',
       category: editingBook.category || 'Alchemy',
+      ingredients:
+        Array.isArray(editingBook.ingredients) && editingBook.ingredients.length > 0
+          ? editingBook.ingredients
+          : ['spark', 'craft'],
       collectionMode,
       totalStock,
       availableStock: Number(editingBook.availableStock ?? editingBook.stok_fisik ?? totalStock),
@@ -71,6 +86,7 @@ function buildInitialState(editingBook = null) {
   return {
     kodeBuku: '',
     title: '',
+    subtitle: '',
     author: '',
     publisher: '',
     publicationYear: new Date().getFullYear(),
@@ -80,6 +96,7 @@ function buildInitialState(editingBook = null) {
     jurusan: 'TKJ',
     jenisBuku: 'Buku Paket Wajib',
     category: 'Artificers Craft',
+    ingredients: ['spark', 'craft'],
     collectionMode: 'hybrid', // 'hybrid' | 'ebook_only' | 'physical_only'
     totalStock: 10,
     availableStock: 10,
@@ -101,6 +118,8 @@ export default function BookEditorModal({
   const [isbnLookupQuery, setIsbnLookupQuery] = useState('');
   const [isLookingUpIsbn, setIsLookingUpIsbn] = useState(false);
   const [isbnNotice, setIsbnNotice] = useState('');
+  const [isGeneratingAI, setIsGeneratingAI] = useState(false);
+  const [aiNotice, setAiNotice] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const coverFileRef = useRef(null);
@@ -110,6 +129,7 @@ export default function BookEditorModal({
       setForm(buildInitialState(editingBook));
       setIsbnLookupQuery(editingBook?.isbn || '');
       setIsbnNotice('');
+      setAiNotice('');
       setErrorMsg('');
     }
   }, [isOpen, editingBook]);
@@ -145,6 +165,61 @@ export default function BookEditorModal({
         availableStock: prev.availableStock === 0 && prev.totalStock === 0 ? 5 : prev.availableStock
       };
     });
+  };
+
+  const toggleIngredient = (ingId) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.ingredients) ? prev.ingredients : [];
+      if (current.includes(ingId)) {
+        return {
+          ...prev,
+          ingredients: current.length > 1 ? current.filter((x) => x !== ingId) : current
+        };
+      }
+      if (current.length >= 3) {
+        return { ...prev, ingredients: [...current.slice(1), ingId] };
+      }
+      return { ...prev, ingredients: [...current, ingId] };
+    });
+  };
+
+  const handleGenerateDetailsWithAI = async () => {
+    const cleanTitle = form.title.trim();
+    if (!cleanTitle) {
+      setErrorMsg('Ketik Judul Buku terlebih dahulu sebelum klik "Generate Detail via AI".');
+      return;
+    }
+    setIsGeneratingAI(true);
+    setErrorMsg('');
+    setAiNotice('');
+    try {
+      const generated = await generateBookDetailsWithAI({
+        title: cleanTitle,
+        author: form.author.trim(),
+        jenjang: form.jenjang,
+        kelas: form.kelas,
+        jenisBuku: form.jenisBuku
+      });
+      setForm((prev) => ({
+        ...prev,
+        subtitle: generated.subtitle || prev.subtitle,
+        synopsis: generated.synopsis || prev.synopsis,
+        category: generated.category || prev.category,
+        ingredients:
+          Array.isArray(generated.ingredients) && generated.ingredients.length > 0
+            ? generated.ingredients
+            : prev.ingredients
+      }));
+      setAiNotice(
+        `✨ Detail grimoire otomatis diisi (${
+          generated.mode === 'gemini' ? 'Gemini 2.5 Flash' : 'Local Library Engine'
+        }): Subtitle, Kategori (${generated.category}), Sinopsis & Esensi Alkimia!`
+      );
+    } catch (err) {
+      setErrorMsg(err?.message || 'Gagal menjalankan Generate Detail via AI.');
+    } finally {
+      setIsGeneratingAI(false);
+    }
   };
 
   const handleIsbnLookup = async () => {
@@ -238,6 +313,7 @@ export default function BookEditorModal({
     const payload = {
       kode_buku: kodeBuku,
       judul: cleanTitle,
+      subtitle: form.subtitle.trim() || null,
       penulis: cleanAuthor,
       penerbit: form.publisher.trim() || '-',
       tahun_terbit: Number(form.publicationYear) || 2024,
@@ -247,6 +323,7 @@ export default function BookEditorModal({
       jurusan: form.jenjang === 'SMK' ? form.jurusan : 'Semua Jurusan',
       jenis_buku: form.jenisBuku,
       category: form.category,
+      ingredients: form.ingredients,
       total_stok: totalStock,
       stok_fisik: availableStock,
       shelf:
@@ -267,7 +344,17 @@ export default function BookEditorModal({
         ? await api.updateBook(editingBook.id, payload)
         : await api.createBook(payload);
       if (res?.book) {
-        onSaved?.(res.book, isEditing);
+        onSaved?.(
+          {
+            ...res.book,
+            subtitle: form.subtitle.trim() || res.book.subtitle,
+            ingredients:
+              Array.isArray(form.ingredients) && form.ingredients.length > 0
+                ? form.ingredients
+                : res.book.ingredients
+          },
+          isEditing
+        );
       }
       onClose?.();
     } catch (err) {
@@ -426,15 +513,31 @@ export default function BookEditorModal({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-cinzel text-[#D4AF37] mb-1">
-                JUDUL BUKU / E-BOOK *:
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[11px] font-cinzel text-[#D4AF37]">
+                  JUDUL BUKU / E-BOOK *:
+                </label>
+                <button
+                  type="button"
+                  disabled={isGeneratingAI}
+                  onClick={handleGenerateDetailsWithAI}
+                  className="px-2.5 py-1 rounded-lg text-[10px] font-cinzel font-bold bg-purple-500/20 text-purple-200 border border-purple-500/45 hover:bg-purple-500/30 transition-all inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  title="Otomatis isi Subtitle bertema fantasy, Sinopsis, Kategori, dan Esensi Alkimia berdasarkan Judul Buku"
+                >
+                  {isGeneratingAI ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3 text-[#D4AF37]" />
+                  )}
+                  <span>{isGeneratingAI ? 'Meracik Detail...' : 'Generate Detail via AI'}</span>
+                </button>
+              </div>
               <input
                 type="text"
                 required
                 value={form.title}
                 onChange={(e) => setField('title', e.target.value)}
-                placeholder="Contoh: Informatika SMK Kelas X Kurikulum Merdeka"
+                placeholder="Contoh: Sejarah Nusantara atau Informatika SMK Kelas X"
                 className="w-full px-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1]"
               />
             </div>
@@ -451,6 +554,25 @@ export default function BookEditorModal({
                 placeholder="Nama Penulis / Tim"
                 className="w-full px-3 py-2 rounded-xl text-xs bg-[#12100E] border border-[#D4AF37]/30 text-[#F4E8C1]"
               />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-4">
+              <label className="block text-[11px] font-cinzel text-purple-300 mb-1">
+                SUBTITLE GRIMOIRE (FANTASY / TAGLINE — OTOMATIS BISA DIISI AI):
+              </label>
+              <input
+                type="text"
+                value={form.subtitle}
+                onChange={(e) => setField('subtitle', e.target.value)}
+                placeholder="Contoh: Kronik Agung Peradaban & Gulungan Memori • Sejarah Nusantara"
+                className="w-full px-3 py-2 rounded-xl text-xs bg-[#12100E] border border-purple-500/35 text-[#F4E8C1]"
+              />
+              {aiNotice && (
+                <p className="text-[11px] text-emerald-400 mt-1.5 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{aiNotice}</span>
+                </p>
+              )}
             </div>
 
             <div>
@@ -717,6 +839,33 @@ export default function BookEditorModal({
                   />
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* ESENSI ALKIMIA (ALCHEMICAL MIXER TAGS — AUTO-FILLED BY AI) */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-cinzel text-[#D4AF37]">
+              ESENSI ALKIMIA (1–3 BAHAN UNTUK ALCHEMICAL MIXER):
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALCHEMY_INGREDIENT_OPTIONS.map((ing) => {
+                const selected = (form.ingredients || []).includes(ing.id);
+                return (
+                  <button
+                    key={ing.id}
+                    type="button"
+                    onClick={() => toggleIngredient(ing.id)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer ${
+                      selected
+                        ? 'bg-[#D4AF37]/20 text-[#F4E8C1] border-[#D4AF37] shadow-sm'
+                        : 'bg-black/25 text-[#A89F91] border-white/10 hover:border-[#D4AF37]/40'
+                    }`}
+                  >
+                    {ing.label}{' '}
+                    <span className="text-[9px] opacity-75">({ing.tag})</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

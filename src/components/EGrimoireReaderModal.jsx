@@ -49,7 +49,8 @@ export default function EGrimoireReaderModal({
   onFinishReading,
   currentUser,
   showToast,
-  onOpenPdfViewer
+  onOpenPdfViewer,
+  onAskBookAI
 }) {
   const { isModern } = useTheme();
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
@@ -509,8 +510,33 @@ export default function EGrimoireReaderModal({
             </div>
           </div>
 
-          {/* Controls: Flipbook 3D (if PDF), Theme, Font Size, Narrator, Fullscreen, Close */}
+          {/* Controls: Tanya AI, Flipbook 3D (if PDF), Theme, Font Size, Narrator, Fullscreen, Close */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {onAskBookAI && currentUser?.role !== 'admin' && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAskBookAI({
+                    book,
+                    currentChapter,
+                    digitalPages: chapters,
+                    currentPageIndex
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg border text-[10px] sm:text-xs font-cinzel font-bold flex items-center gap-1 transition-all hover:opacity-95 cursor-pointer shadow-sm"
+                style={{
+                  borderColor: 'rgba(212, 175, 55, 0.65)',
+                  backgroundColor: isModern ? '#EFF6FF' : 'rgba(212, 175, 55, 0.18)',
+                  color: isModern ? '#1D4ED8' : '#F4E8C1'
+                }}
+                title="Buka The Astral Librarian untuk ringkas bab, jelaskan istilah sulit, atau buat kuis"
+              >
+                <Sparkles className="w-3.5 h-3.5" style={{ color: isModern ? '#2563EB' : '#D4AF37' }} />
+                <span className="hidden md:inline">Tanya AI tentang Buku Ini</span>
+                <span className="md:hidden">Tanya AI</span>
+              </button>
+            )}
+
             {book.pdfUrl && onOpenPdfViewer && (
               <button
                 type="button"

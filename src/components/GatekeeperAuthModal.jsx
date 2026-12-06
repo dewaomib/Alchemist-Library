@@ -9,7 +9,8 @@ import {
   Sparkles,
   AlertCircle,
   Hash,
-  Phone
+  Phone,
+  Compass
 } from 'lucide-react';
 import { PRESET_USERS } from './RoleSwitcherBar';
 import ThemeToggle from './ThemeToggle';
@@ -53,7 +54,17 @@ export default function GatekeeperAuthModal({
 
   if (!isOpen) return null;
 
+  const handleEnterGuestMode = () => {
+    setErrorMsg('');
+    onLoginSuccess?.(PRESET_USERS.tamu);
+    onClose?.();
+  };
+
   const handleQuickLogin = async (userPreset) => {
+    if (userPreset?.isGuest || userPreset?.role === 'tamu') {
+      handleEnterGuestMode();
+      return;
+    }
     setErrorMsg('');
     setIsLoading(true);
     try {
@@ -325,6 +336,22 @@ export default function GatekeeperAuthModal({
                 </>
               )}
             </button>
+
+            {/* Akses Tamu Tanpa Login */}
+            <div className="pt-2 border-t border-[#D4AF37]/15 space-y-2">
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={handleEnterGuestMode}
+                className="w-full py-2.5 px-4 rounded-xl font-cinzel font-bold text-xs bg-purple-500/15 text-purple-200 border border-purple-500/40 hover:bg-purple-500/25 hover:border-purple-400 transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Compass className="w-4 h-4 text-purple-300" />
+                <span>Lanjutkan sebagai Tamu (Pengunjung Umum)</span>
+              </button>
+              <p className="text-[10px] text-[#A89F91] text-center leading-relaxed">
+                Tanpa login: jelajahi katalog buku, baca cuplikan E-Grimoire digital, dan tanya AI <strong>The Astral Librarian</strong>.
+              </p>
+            </div>
           </form>
         )}
 
@@ -606,6 +633,37 @@ export default function GatekeeperAuthModal({
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-emerald-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+            </button>
+
+            {/* Tamu (Pengunjung Umum) Card */}
+            <button
+              type="button"
+              onClick={handleEnterGuestMode}
+              className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group cursor-pointer ${
+                !currentUser || currentUser?.role === 'tamu' || currentUser?.isGuest
+                  ? 'bg-purple-500/20 border-purple-500'
+                  : 'bg-black/30 border-white/10 hover:border-purple-500/60 hover:bg-white/5'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/40 flex items-center justify-center text-lg">
+                  🧭
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-cinzel font-bold text-sm text-[#F4E8C1] group-hover:text-purple-300">
+                      {PRESET_USERS.tamu.name}
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 font-semibold border border-purple-500/30">
+                      Tanpa Login
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#A89F91]">
+                    Jelajahi katalog, baca cuplikan buku digital &amp; tanya AI Pustakawan
+                  </p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-purple-300 opacity-60 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
             </button>
           </div>
         )}
