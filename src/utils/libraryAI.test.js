@@ -4,6 +4,7 @@ import {
   askArchivistOracle,
   askAstralLibrarian,
   buildLibraryContextSnapshot,
+  GEMINI_MODEL,
   generateBookDetailsWithAI,
   getAIStatus,
   sanitizeGeminiHistory,
@@ -113,7 +114,7 @@ const SAMPLE_QUESTS = [
 
 test('getAIStatus defaults to local mode cleanly when VITE_GEMINI_API_KEY is unset', () => {
   const status = getAIStatus();
-  assert.equal(status.model, 'gemini-2.5-flash');
+  assert.equal(status.model, GEMINI_MODEL);
   assert.equal(status.mode, status.hasApiKey ? 'gemini' : 'local');
 });
 

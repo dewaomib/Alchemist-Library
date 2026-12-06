@@ -91,7 +91,7 @@ export function AIStatusBadge({ mode = 'local', compact = false, fallbackReason 
       }`}
       title={
         isGemini
-          ? 'Terhubung langsung ke Google Gemini 2.5 Flash API dengan konteks database perpustakaan'
+          ? 'Terhubung langsung ke Google Gemini AI dengan konteks database perpustakaan'
           : describeFallbackReason(fallbackReason)
       }
     >
@@ -104,7 +104,7 @@ export function AIStatusBadge({ mode = 'local', compact = false, fallbackReason 
         {isGemini
           ? compact
             ? 'Gemini Active'
-            : 'Gemini 2.5 Flash'
+            : 'Gemini AI Active'
           : compact
             ? 'Local Engine'
             : 'Local Library Engine'}

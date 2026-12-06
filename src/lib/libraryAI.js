@@ -9,11 +9,13 @@ import { getDigitalTomeContent } from '../data/digitalTomesContent.js';
 //   3. Conversational Smart Fallback (Local Library Engine) powered by live state
 // ============================================================================
 
-export const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash'
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+  'gemini-2.5-flash'
 ];
 
 export const VALID_BOOK_CATEGORIES = [
@@ -140,7 +142,7 @@ export function getAIStatus() {
     mode: hasApiKey ? 'gemini' : 'local',
     hasApiKey,
     model: GEMINI_MODEL,
-    label: hasApiKey ? 'Gemini 2.5 Flash Aktif' : 'Local Library Engine',
+    label: hasApiKey ? 'Gemini AI Aktif' : 'Local Library Engine',
     source: hasApiKey ? 'env' : 'local'
   };
 }
@@ -161,7 +163,7 @@ export async function fetchAIStatus() {
           mode: 'gemini',
           hasApiKey: true,
           model: data.model || GEMINI_MODEL,
-          label: 'Gemini 2.5 Flash Aktif',
+          label: 'Gemini AI Aktif',
           source: 'backend'
         };
       }
