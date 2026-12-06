@@ -67,7 +67,20 @@ export function AIFormattedText({ text }) {
 // ============================================================================
 // AI STATUS BADGE (Emerald = Gemini API Active, Amber = Local Library Engine)
 // ============================================================================
-export function AIStatusBadge({ mode = 'local', compact = false }) {
+function describeFallbackReason(reason = '') {
+  if (!reason || reason === 'NO_API_KEY') {
+    return 'API Key Gemini belum terdeteksi di .env / Environment Variables Vercel (isi GEMINI_API_KEY atau VITE_GEMINI_API_KEY).';
+  }
+  if (reason === 'INVALID_API_KEY' || reason === 'API_KEY_FORBIDDEN') {
+    return 'API Key Gemini ditolak oleh Google (cek apakah key valid/aktif & tidak dibatasi domain).';
+  }
+  if (reason === 'QUOTA_EXCEEDED') {
+    return 'Kuota gratis Gemini API sedang penuh (HTTP 429) — otomatis beralih sementara ke Local Library Engine.';
+  }
+  return `Gemini sedang tidak dapat dijangkau (${reason}) — otomatis menggunakan Local Library Engine.`;
+}
+
+export function AIStatusBadge({ mode = 'local', compact = false, fallbackReason = '' }) {
   const isGemini = mode === 'gemini';
   return (
     <span
@@ -79,7 +92,7 @@ export function AIStatusBadge({ mode = 'local', compact = false }) {
       title={
         isGemini
           ? 'Terhubung langsung ke Google Gemini 2.5 Flash API dengan konteks database perpustakaan'
-          : 'Berjalan dengan Local Library Engine (Smart Fallback akurat berbasis state perpustakaan nyata)'
+          : describeFallbackReason(fallbackReason)
       }
     >
       <span

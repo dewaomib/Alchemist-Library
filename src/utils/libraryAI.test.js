@@ -6,6 +6,7 @@ import {
   buildLibraryContextSnapshot,
   generateBookDetailsWithAI,
   getAIStatus,
+  sanitizeGeminiHistory,
   VALID_BOOK_CATEGORIES,
   VALID_INGREDIENT_IDS
 } from '../lib/libraryAI.js';
@@ -246,4 +247,35 @@ test('generateBookDetailsWithAI auto-generates fantasy subtitle, synopsis, categ
   assert.ok(generated.synopsis.includes('Sejarah Nusantara'));
   assert.ok(Array.isArray(generated.ingredients) && generated.ingredients.length >= 2);
   generated.ingredients.forEach((id) => assert.ok(VALID_INGREDIENT_IDS.includes(id)));
+});
+
+test('sanitizeGeminiHistory strips leading model welcome and guarantees strict user/model alternation', () => {
+  // Reproduces the exact bug where [model(welcome), user(msg)] + prompt caused HTTP 400
+  const contents1 = sanitizeGeminiHistory(
+    [
+      { role: 'assistant', content: 'Selamat datang di Astral Librarian!' },
+      { role: 'user', content: 'Halo' }
+    ],
+    'DATA JSON...\nPERTANYAAN:\nHalo',
+    'Halo'
+  );
+  assert.equal(contents1.length, 1);
+  assert.equal(contents1[0].role, 'user');
+
+  // Multi-turn history with leading welcome message
+  const contents2 = sanitizeGeminiHistory(
+    [
+      { role: 'assistant', content: 'Selamat datang!' },
+      { role: 'user', content: 'Ada buku Bumi?' },
+      { role: 'assistant', content: 'Ada di Rak A2.' },
+      { role: 'user', content: 'Bisa baca digital?' }
+    ],
+    'ENRICHED_PROMPT: Bisa baca digital?',
+    'Bisa baca digital?'
+  );
+  assert.deepEqual(
+    contents2.map((c) => c.role),
+    ['user', 'model', 'user']
+  );
+  assert.equal(contents2[2].parts[0].text, 'ENRICHED_PROMPT: Bisa baca digital?');
 });

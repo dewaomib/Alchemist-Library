@@ -72,6 +72,21 @@ import {
   SIBI_API_BASE,
   SIBI_SOURCES
 } from '../src/utils/sibiBookUtils.js';
+import {
+  buildLibraryContextSnapshot,
+  buildLibrarianSystemPrompt,
+  buildOracleSystemPrompt,
+  callGeminiAPI,
+  extractBooksMentionedInText,
+  findMatchingBooks,
+  GEMINI_MODEL,
+  generateLocalBookDetails,
+  runLocalArchivistOracle,
+  runLocalAstralLibrarian,
+  toBookCard,
+  VALID_BOOK_CATEGORIES,
+  VALID_INGREDIENT_IDS
+} from '../src/lib/libraryAI.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3632,6 +3647,261 @@ function buildApiRouter() {
           err?.message ||
           'Terjadi kesalahan saat Factory Reset. Seluruh transaksi telah di-rollback secara otomatis.'
       });
+    }
+  });
+
+  // ===========================================================================
+  // DUAL-AI RUNTIME PROXY (GEMINI 2.5 FLASH + SMART FALLBACK)
+  // Membaca process.env.GEMINI_API_KEY atau process.env.VITE_GEMINI_API_KEY
+  // secara runtime di server/Vercel sehingga API key aman & langsung aktif!
+  // ===========================================================================
+  function getServerGeminiKey() {
+    const plain = String(process.env.GEMINI_API_KEY || '').trim();
+    if (plain) return { key: plain, source: 'GEMINI_API_KEY' };
+    const vite = String(process.env.VITE_GEMINI_API_KEY || '').trim();
+    if (vite) return { key: vite, source: 'VITE_GEMINI_API_KEY' };
+    return { key: '', source: 'none' };
+  }
+
+  router.get('/ai/status', (_req, res) => {
+    const { key, source } = getServerGeminiKey();
+    return res.json({
+      configured: Boolean(key),
+      mode: key ? 'gemini' : 'local',
+      model: GEMINI_MODEL,
+      keySource: source
+    });
+  });
+
+  router.post('/ai/chat', async (req, res) => {
+    try {
+      const {
+        assistantType = 'librarian',
+        message = '',
+        history = [],
+        role = 'tamu',
+        activeBook = null,
+        activeChapter = null,
+        digitalPages = null,
+        quests = []
+      } = req.body || {};
+
+      const cleanMsg = String(message || '').trim();
+      if (!cleanMsg) {
+        return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+      }
+
+      const isOracle = assistantType === 'oracle';
+      if (isOracle && req.user?.role !== 'ADMIN') {
+        return res.status(403).json({
+          error: 'The Archivist Oracle khusus untuk sesi Administrator.'
+        });
+      }
+
+      // Load fresh library context from PostgreSQL
+      const [dbBooks, dbSettings] = await Promise.all([
+        prisma.book.findMany({ orderBy: { createdAt: 'desc' } }),
+        prisma.schoolSetting.findFirst().catch(() => null)
+      ]);
+      const books = dbBooks.map((b, idx) => serializeBook(b, idx));
+      const schoolSettings = normalizeSchoolSettings(dbSettings || DEFAULT_SCHOOL_SETTINGS);
+
+      let loans = [];
+      let members = [];
+
+      if (isOracle) {
+        const [dbLoans, dbUsers] = await Promise.all([
+          prisma.loan.findMany({
+            include: { user: true, book: true },
+            orderBy: { createdAt: 'desc' },
+            take: 150
+          }),
+          prisma.user.findMany({ orderBy: { createdAt: 'desc' }, take: 200 })
+        ]);
+        loans = dbLoans.map((l) => serializeLoan(l));
+        members = dbUsers.map((u) => serializeUser(u));
+      } else if (req.user) {
+        const dbLoans = await prisma.loan.findMany({
+          where: req.user.role === 'GURU' ? undefined : { userId: req.user.id },
+          include: { user: true, book: true },
+          orderBy: { createdAt: 'desc' },
+          take: 50
+        });
+        loans = dbLoans.map((l) => serializeLoan(l));
+      }
+
+      const effectiveRole = isOracle
+        ? 'admin'
+        : req.user?.role === 'GURU'
+          ? 'guru'
+          : req.user?.role === 'SISWA'
+            ? 'siswa'
+            : role === 'guru' || role === 'siswa'
+              ? role
+              : 'tamu';
+
+      const fullActiveBook = activeBook?.id
+        ? books.find((b) => b.id === activeBook.id) || activeBook
+        : activeBook;
+
+      const contextObj = {
+        books,
+        loans,
+        members,
+        quests,
+        schoolSettings,
+        role: effectiveRole,
+        activeBook: fullActiveBook,
+        activeChapter,
+        digitalPages
+      };
+
+      const { key: apiKey } = getServerGeminiKey();
+
+      if (apiKey) {
+        try {
+          const snapshot = buildLibraryContextSnapshot({
+            ...contextObj,
+            userRole: effectiveRole,
+            userQuery: cleanMsg
+          });
+
+          const systemInstruction = isOracle
+            ? buildOracleSystemPrompt(snapshot)
+            : buildLibrarianSystemPrompt(snapshot, effectiveRole, fullActiveBook, activeChapter);
+
+          const prompt =
+            `DATA PERPUSTAKAAN TERKINI (JSON):\n${JSON.stringify(snapshot)}\n\n` +
+            `PERTANYAAN ${isOracle ? 'ADMIN' : `PENGGUNA (${effectiveRole.toUpperCase()})`}:\n${cleanMsg}`;
+
+          const { text, model } = await callGeminiAPI({
+            apiKey,
+            systemInstruction,
+            prompt,
+            rawUserMessage: cleanMsg,
+            history,
+            temperature: isOracle ? 0.55 : 0.7
+          });
+
+          const mentioned = extractBooksMentionedInText(text, books, 4);
+          const cards =
+            mentioned.length > 0
+              ? mentioned
+              : fullActiveBook
+                ? []
+                : findMatchingBooks(cleanMsg, books, 3);
+
+          return res.json({
+            text,
+            recommendedBooks: cards.map(toBookCard).filter(Boolean),
+            mode: 'gemini',
+            model
+          });
+        } catch (geminiErr) {
+          console.error('[AI Proxy Gemini Error]', geminiErr?.code || geminiErr?.message);
+          const fallback = isOracle
+            ? runLocalArchivistOracle(cleanMsg, contextObj)
+            : runLocalAstralLibrarian(cleanMsg, contextObj);
+          return res.json({
+            ...fallback,
+            fallbackReason: geminiErr?.code || geminiErr?.message || 'GEMINI_ERROR'
+          });
+        }
+      }
+
+      const localResult = isOracle
+        ? runLocalArchivistOracle(cleanMsg, contextObj)
+        : runLocalAstralLibrarian(cleanMsg, contextObj);
+      return res.json({
+        ...localResult,
+        fallbackReason: 'NO_API_KEY'
+      });
+    } catch (err) {
+      console.error('[AI Chat Route Error]', err);
+      return res.status(500).json({ error: 'Gagal memproses permintaan AI.' });
+    }
+  });
+
+  router.post('/ai/generate-book', requireRoles('ADMIN'), async (req, res) => {
+    try {
+      const {
+        title = '',
+        author = '',
+        jenjang = 'SMK',
+        kelas = '10',
+        jenisBuku = 'Buku Paket Wajib'
+      } = req.body || {};
+
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) {
+        return res.status(400).json({ error: 'Judul buku wajib diisi.' });
+      }
+
+      const fallback = generateLocalBookDetails({
+        title: cleanTitle,
+        author,
+        jenjang,
+        kelas,
+        jenisBuku
+      });
+
+      const { key: apiKey } = getServerGeminiKey();
+      if (apiKey) {
+        try {
+          const systemInstruction =
+            `Kamu adalah asisten katalogisasi perpustakaan bertema fantasi-alkemis "The Grand Alchemist's Archive". ` +
+            `Hasilkan HANYA JSON valid (tanpa markdown code block) dengan struktur tepat: ` +
+            `{"subtitle": string, "synopsis": string, "category": one of ${JSON.stringify(
+              VALID_BOOK_CATEGORIES
+            )}, "ingredients": array of 2 to 3 strings chosen ONLY from ${JSON.stringify(
+              VALID_INGREDIENT_IDS
+            )}}. ` +
+            `Bahasa Indonesia: subtitle puitis bertema fantasy-akademik (maks 70 karakter), synopsis informatif & menarik (2-3 kalimat).`;
+
+          const prompt = `Buatkan detail katalogisasi untuk buku berjudul "${cleanTitle}"${
+            author ? `, penulis "${author}"` : ''
+          }, jenjang ${jenjang} kelas ${kelas}, jenis "${jenisBuku}".`;
+
+          const { text: raw, model } = await callGeminiAPI({
+            apiKey,
+            systemInstruction,
+            prompt,
+            rawUserMessage: prompt,
+            temperature: 0.7,
+            responseMimeType: 'application/json',
+            maxOutputTokens: 512
+          });
+
+          const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+          const parsed = JSON.parse(cleaned);
+          const category = VALID_BOOK_CATEGORIES.includes(parsed.category)
+            ? parsed.category
+            : fallback.category;
+          const ingredients = Array.isArray(parsed.ingredients)
+            ? parsed.ingredients.filter((id) => VALID_INGREDIENT_IDS.includes(id)).slice(0, 3)
+            : [];
+
+          return res.json({
+            subtitle: String(parsed.subtitle || fallback.subtitle).trim(),
+            synopsis: String(parsed.synopsis || fallback.synopsis).trim(),
+            category,
+            ingredients: ingredients.length > 0 ? ingredients : fallback.ingredients,
+            mode: 'gemini',
+            model
+          });
+        } catch (geminiErr) {
+          console.error('[AI Generate Book Gemini Error]', geminiErr?.code || geminiErr?.message);
+          return res.json({
+            ...fallback,
+            fallbackReason: geminiErr?.code || geminiErr?.message || 'GEMINI_ERROR'
+          });
+        }
+      }
+
+      return res.json({ ...fallback, fallbackReason: 'NO_API_KEY' });
+    } catch (err) {
+      console.error('[AI Generate Book Route Error]', err);
+      return res.status(500).json({ error: 'Gagal menghasilkan detail buku via AI.' });
     }
   });
 

@@ -9,7 +9,7 @@ import {
   AlertTriangle,
   Clock
 } from 'lucide-react';
-import { askArchivistOracle, getAIStatus } from '../lib/libraryAI';
+import { askArchivistOracle, fetchAIStatus, getAIStatus } from '../lib/libraryAI';
 import {
   AIBookCard,
   AIFormattedText,
@@ -39,6 +39,7 @@ export default function ArchivistsOracleDrawer({
 }) {
   const initialStatus = getAIStatus();
   const [activeMode, setActiveMode] = useState(initialStatus.mode);
+  const [fallbackReason, setFallbackReason] = useState('');
   const [input, setInput] = useState('');
   const [isBrewing, setIsBrewing] = useState(false);
   const [messages, setMessages] = useState(() => [
@@ -64,9 +65,20 @@ export default function ArchivistsOracleDrawer({
   }, [messages, isBrewing, isOpen]);
 
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 180);
-    }
+    if (!isOpen) return;
+    setTimeout(() => inputRef.current?.focus(), 180);
+    let cancelled = false;
+    fetchAIStatus().then((status) => {
+      if (!cancelled && status?.mode) {
+        setActiveMode(status.mode);
+        setMessages((prev) =>
+          prev.map((m, idx) => (idx === 0 && m.id === 'oracle-welcome' ? { ...m, mode: status.mode } : m))
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
   const pendingCount = loans.filter((l) => l.status === 'pending').length;
@@ -86,15 +98,15 @@ export default function ArchivistsOracleDrawer({
       content: clean
     };
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const priorHistory = messages.map((m) => ({ role: m.role, content: m.content }));
+    setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setIsBrewing(true);
 
     try {
       const response = await askArchivistOracle({
         message: clean,
-        history: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+        history: priorHistory,
         context: {
           books,
           loans,
@@ -105,6 +117,7 @@ export default function ArchivistsOracleDrawer({
       });
 
       setActiveMode(response.mode || initialStatus.mode);
+      setFallbackReason(response.mode === 'gemini' ? '' : response.fallbackReason || '');
       setMessages((prev) => [
         ...prev,
         {
@@ -187,7 +200,7 @@ export default function ArchivistsOracleDrawer({
                 <h2 className="font-cinzel font-bold text-sm sm:text-base text-[#F4E8C1] truncate">
                   The Archivist&apos;s Oracle
                 </h2>
-                <AIStatusBadge mode={activeMode} compact />
+                <AIStatusBadge mode={activeMode} fallbackReason={fallbackReason} compact />
               </div>
               <p className="text-[11px] text-[#A89F91] truncate">
                 AI Spesialis Manajemen Stok, Antrean &amp; Pengadaan Admin

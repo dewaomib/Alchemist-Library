@@ -2,11 +2,19 @@ import { getDigitalTomeContent } from '../data/digitalTomesContent.js';
 
 // ============================================================================
 // DUAL-AI LIBRARY SERVICE ("THE ARCHIVIST'S ORACLE" & "THE ASTRAL LIBRARIAN")
-// Supports Google Gemini API (gemini-2.5-flash) with automatic Smart Fallback
-// powered by real live library state (books, loans, quests, digitalPages).
+// Supports Google Gemini API (gemini-2.5-flash + model fallback) via:
+//   1. Backend runtime proxy (/api/ai/chat, /api/ai/generate-book) — reads
+//      GEMINI_API_KEY or VITE_GEMINI_API_KEY securely on server/Vercel runtime
+//   2. Direct frontend Gemini API if VITE_GEMINI_API_KEY is exposed to Vite
+//   3. Conversational Smart Fallback (Local Library Engine) powered by live state
 // ============================================================================
 
 export const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash'
+];
 
 export const VALID_BOOK_CATEGORIES = [
   'Alchemy',
@@ -102,17 +110,22 @@ const TERM_GLOSSARY = [
   }
 ];
 
+function isBrowserRuntime() {
+  return typeof window !== 'undefined' && typeof document !== 'undefined';
+}
+
 export function getGeminiApiKey() {
   try {
     if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) {
       return String(import.meta.env.VITE_GEMINI_API_KEY).trim();
     }
   } catch {
-    // Non-Vite runtime (Node test runner)
+    // Non-Vite runtime
   }
   try {
-    if (typeof process !== 'undefined' && process.env?.VITE_GEMINI_API_KEY) {
-      return String(process.env.VITE_GEMINI_API_KEY).trim();
+    if (typeof process !== 'undefined') {
+      const serverKey = process.env?.GEMINI_API_KEY || process.env?.VITE_GEMINI_API_KEY;
+      if (serverKey) return String(serverKey).trim();
     }
   } catch {
     // Browser runtime without process
@@ -127,8 +140,192 @@ export function getAIStatus() {
     mode: hasApiKey ? 'gemini' : 'local',
     hasApiKey,
     model: GEMINI_MODEL,
-    label: hasApiKey ? 'Gemini 2.5 Flash Aktif' : 'Local Library Engine'
+    label: hasApiKey ? 'Gemini 2.5 Flash Aktif' : 'Local Library Engine',
+    source: hasApiKey ? 'env' : 'local'
   };
+}
+
+export async function fetchAIStatus() {
+  const localStatus = getAIStatus();
+  if (!isBrowserRuntime()) return localStatus;
+
+  try {
+    const res = await fetch('/api/ai/status', {
+      method: 'GET',
+      credentials: 'include'
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.mode === 'gemini' || data?.configured) {
+        return {
+          mode: 'gemini',
+          hasApiKey: true,
+          model: data.model || GEMINI_MODEL,
+          label: 'Gemini 2.5 Flash Aktif',
+          source: 'backend'
+        };
+      }
+    }
+  } catch {
+    // Backend unavailable — fall back to client env detection
+  }
+
+  return localStatus;
+}
+
+// ============================================================================
+// GEMINI MULTI-TURN CONTENT SANITIZER
+// Guarantees:
+//   1. First turn is ALWAYS role='user' (strips leading assistant welcome msgs)
+//   2. Strictly alternates 'user' <-> 'model' (merges consecutive same-role)
+//   3. Removes trailing duplicate user turn before appending final prompt
+//   4. Final turn is ALWAYS role='user' with the enriched current prompt
+// ============================================================================
+export function sanitizeGeminiHistory(history = [], currentPrompt = '', rawUserMessage = '') {
+  const normalizedRaw = String(rawUserMessage || '').trim();
+  const items = [];
+
+  for (const msg of Array.isArray(history) ? history.slice(-10) : []) {
+    const text = String(msg?.content || '').trim();
+    if (!text) continue;
+    const role = msg?.role === 'user' ? 'user' : 'model';
+
+    // Gemini requires contents to start with a 'user' message
+    if (items.length === 0 && role === 'model') continue;
+
+    // Merge consecutive turns of the same role so alternation never breaks
+    if (items.length > 0 && items[items.length - 1].role === role) {
+      items[items.length - 1].text += `\n\n${text}`;
+    } else {
+      items.push({ role, text: text.slice(0, 1800) });
+    }
+  }
+
+  // If history already ends with a 'user' message (e.g. caller included current userMsg),
+  // drop it before appending the enriched currentPrompt so we never send [..., user, user].
+  while (items.length > 0 && items[items.length - 1].role === 'user') {
+    const lastText = items[items.length - 1].text.trim();
+    if (!normalizedRaw || lastText === normalizedRaw || lastText.endsWith(normalizedRaw)) {
+      items.pop();
+    } else {
+      items.pop();
+    }
+  }
+
+  const contents = items.map((entry) => ({
+    role: entry.role,
+    parts: [{ text: entry.text }]
+  }));
+
+  contents.push({
+    role: 'user',
+    parts: [{ text: String(currentPrompt || rawUserMessage || '').trim() }]
+  });
+
+  return contents;
+}
+
+// ============================================================================
+// GOOGLE GEMINI REST CALLER (with model fallback & thinkingBudget handling)
+// ============================================================================
+export async function callGeminiAPI({
+  apiKey: explicitApiKey = '',
+  systemInstruction,
+  prompt,
+  rawUserMessage = '',
+  history = [],
+  temperature = 0.65,
+  responseMimeType = null,
+  maxOutputTokens = 2048
+}) {
+  const apiKey = String(explicitApiKey || getGeminiApiKey() || '').trim();
+  if (!apiKey) {
+    const err = new Error('NO_GEMINI_KEY');
+    err.code = 'NO_GEMINI_KEY';
+    throw err;
+  }
+
+  const contents = sanitizeGeminiHistory(history, prompt, rawUserMessage);
+  let lastError = null;
+
+  for (const modelName of GEMINI_FALLBACK_MODELS) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+
+    const supportsThinkingConfig = modelName.startsWith('gemini-2.5');
+    const generationConfig = {
+      temperature,
+      maxOutputTokens,
+      ...(responseMimeType ? { responseMimeType } : {}),
+      ...(supportsThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+    };
+
+    const payload = {
+      systemInstruction: {
+        parts: [{ text: systemInstruction }]
+      },
+      contents,
+      generationConfig
+    };
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 22000) : null;
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {})
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        const err = new Error(`GEMINI_HTTP_${res.status}: ${errBody.slice(0, 220)}`);
+        err.status = res.status;
+        err.code =
+          res.status === 400 && /api key/i.test(errBody)
+            ? 'INVALID_API_KEY'
+            : res.status === 403
+              ? 'API_KEY_FORBIDDEN'
+              : res.status === 429
+                ? 'QUOTA_EXCEEDED'
+                : `HTTP_${res.status}`;
+        lastError = err;
+
+        // Retry next fallback model only on model-not-found, rate-limit, or transient 5xx
+        if ([404, 429, 500, 502, 503, 504].includes(res.status)) {
+          continue;
+        }
+        throw err;
+      }
+
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('')
+        .trim();
+
+      if (!text) {
+        lastError = new Error('GEMINI_EMPTY_RESPONSE');
+        continue;
+      }
+
+      return { text, model: modelName };
+    } catch (err) {
+      lastError = err;
+      if (err?.code === 'INVALID_API_KEY' || err?.code === 'API_KEY_FORBIDDEN') {
+        throw err;
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  throw lastError || new Error('GEMINI_FAILED');
 }
 
 function normalizeText(value) {
@@ -168,7 +365,7 @@ function countBorrowsByBook(loans = []) {
   return counts;
 }
 
-function toBookCard(book) {
+export function toBookCard(book) {
   if (!book) return null;
   const availableStock = getStockNumber(book, 'available');
   const totalStock = getStockNumber(book, 'total');
@@ -192,7 +389,7 @@ function toBookCard(book) {
   };
 }
 
-function findMatchingBooks(query, books = [], limit = 4) {
+export function findMatchingBooks(query, books = [], limit = 4) {
   const normQuery = normalizeText(query);
   if (!normQuery || !Array.isArray(books) || books.length === 0) return [];
 
@@ -241,7 +438,16 @@ function findMatchingBooks(query, books = [], limit = 4) {
     'judul',
     'dong',
     'ya',
-    'nya'
+    'nya',
+    'buat',
+    'bagus',
+    'halo',
+    'hai',
+    'selamat',
+    'pagi',
+    'siang',
+    'sore',
+    'malam'
   ]);
 
   const tokens = normQuery
@@ -264,12 +470,10 @@ function findMatchingBooks(query, books = [], limit = 4) {
 
       let score = 0;
 
-      // Direct title mention inside the query (e.g. "Apakah buku Bumi masih ada di rak?")
       if (titleNorm && titleNorm.length >= 3 && normQuery.includes(titleNorm)) {
         score += 120;
       }
 
-      // First word of title exact match when query asks specifically about a book
       const firstTitleWord = titleNorm.split(' ')[0];
       if (firstTitleWord && firstTitleWord.length >= 3 && tokens.includes(firstTitleWord)) {
         score += 45;
@@ -285,7 +489,6 @@ function findMatchingBooks(query, books = [], limit = 4) {
         if (synopsisNorm.includes(token)) score += 8;
       }
 
-      // Domain keyword boosts
       if (
         (normQuery.includes('sains') ||
           normQuery.includes('fisika') ||
@@ -366,7 +569,7 @@ function extractRequestedGrade(query) {
   return null;
 }
 
-function extractBooksMentionedInText(responseText, books = [], limit = 4) {
+export function extractBooksMentionedInText(responseText, books = [], limit = 4) {
   const normResp = normalizeText(responseText);
   if (!normResp || !Array.isArray(books)) return [];
   const hits = [];
@@ -400,7 +603,7 @@ export function buildLibraryContextSnapshot({
   userQuery = ''
 } = {}) {
   const borrowCounts = countBorrowsByBook(loans);
-  const compactBooks = books.slice(0, 60).map((b) => ({
+  const compactBooks = books.slice(0, 75).map((b) => ({
     id: b.id,
     kodeBuku: b.kodeBuku || b.kode_buku,
     title: b.title || b.judul,
@@ -414,7 +617,8 @@ export function buildLibraryContextSnapshot({
     shelf: b.shelf,
     rating: Number(b.rating || 0),
     hasPdf: Boolean(b.pdfUrl || b.link_pdf),
-    borrowCount: borrowCounts.get(b.id) || 0
+    borrowCount: borrowCounts.get(b.id) || 0,
+    synopsis: String(b.synopsis || '').slice(0, 160)
   }));
 
   const pendingLoans = loans
@@ -432,22 +636,22 @@ export function buildLibraryContextSnapshot({
       notes: l.notes || ''
     }));
 
-  const activeLoansCount = loans.filter((l) => l.status === 'approved' || l.status === 'active').length;
-  const overdueLoansCount = loans.filter((l) => l.status === 'overdue').length;
+  const activeLoans = loans.filter((l) => l.status === 'approved' || l.status === 'active');
+  const overdueLoans = loans.filter((l) => l.status === 'overdue');
 
-  // Resolve digitalPages context (active E-Grimoire book OR relevant books from query)
   let resolvedDigitalContext = null;
   if (activeBook) {
-    const pages = Array.isArray(digitalPages) && digitalPages.length > 0
-      ? digitalPages
-      : getBookDigitalPages(activeBook);
+    const pages =
+      Array.isArray(digitalPages) && digitalPages.length > 0
+        ? digitalPages
+        : getBookDigitalPages(activeBook);
     resolvedDigitalContext = {
       bookTitle: activeBook.title,
       author: activeBook.author,
       category: activeBook.category,
       synopsis: activeBook.synopsis || '',
       activeChapterTitle: activeChapter?.title || pages[0]?.title || '',
-      activeChapterContent: (activeChapter?.content || pages[0]?.content || '').slice(0, 2800),
+      activeChapterContent: (activeChapter?.content || pages[0]?.content || '').slice(0, 3200),
       allChaptersOutline: pages.map((p, idx) => ({
         chapterNumber: p.chapterNumber || idx + 1,
         title: p.title,
@@ -463,7 +667,7 @@ export function buildLibraryContextSnapshot({
           bookTitle: b.title,
           author: b.author,
           synopsis: b.synopsis || '',
-          firstChapterExcerpt: String(pages[0]?.content || '').slice(0, 420)
+          firstChapterExcerpt: String(pages[0]?.content || '').slice(0, 450)
         };
       });
     }
@@ -481,12 +685,18 @@ export function buildLibraryContextSnapshot({
         return s > 0 && s <= 2;
       }).length,
       pendingLoansCount: pendingLoans.length,
-      activeLoansCount,
-      overdueLoansCount,
+      activeLoansCount: activeLoans.length,
+      overdueLoansCount: overdueLoans.length,
       totalMembers: members.length
     },
     books: compactBooks,
     pendingLoans,
+    overdueSamples: overdueLoans.slice(0, 10).map((l) => ({
+      borrowerName: l.borrowerName || l.requesterName,
+      bookTitle: l.bookTitle || l.book?.title,
+      dueDate: l.dueDate || l.jatuh_tempo,
+      fineAmount: Number(l.fineAmount || l.denda_nominal || 0)
+    })),
     quests: (quests || []).map((q) => ({
       title: q.title,
       desc: q.desc,
@@ -498,68 +708,42 @@ export function buildLibraryContextSnapshot({
   };
 }
 
-// ============================================================================
-// GOOGLE GEMINI REST CALLER (gemini-2.5-flash)
-// ============================================================================
-async function callGeminiAPI({ systemInstruction, prompt, history = [], temperature = 0.65, responseMimeType = null }) {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    throw new Error('NO_GEMINI_KEY');
-  }
+export function buildOracleSystemPrompt(snapshot) {
+  return (
+    `Kamu adalah "The Archivist's Oracle", asisten AI spesialis manajemen perpustakaan sekolah untuk Admin di "${snapshot.libraryName}" (${snapshot.schoolName}).\n` +
+    `Gaya komunikasi: seperti konsultan & rekan kerja pustakawan senior yang cerdas, responsif, komunikatif, terstruktur, dan berorientasi solusi (bukan template kaku). Gunakan Bahasa Indonesia yang natural.\n` +
+    `Aturan penting:\n` +
+    `1. Gunakan HANYA data nyata dari JSON perpustakaan di bawah (jangan mengarang judul buku, nama siswa, atau angka stok).\n` +
+    `2. Jawab langsung pertanyaan Admin secara kontekstual — jika Admin menyapa atau bertanya hal operasional umum (SOP, strategi literasi, penataan rak, pengingat WA, analisis tren), bantu dengan saran konkret yang dikaitkan ke angka nyata perpustakaan.\n` +
+    `3. Untuk audit stok, soroti buku stok fisik = 0 (habis) vs stok <= 2 (menipis) vs E-Book Digital Murni (totalStock = 0 & hasPdf = true), serta buku paling sering dipinjam.\n` +
+    `4. Untuk antrean persetujuan ('pending'), prioritaskan permintaan Guru/paket kelas dan cek apakah availableStock cukup untuk quantity yang diminta.\n` +
+    `5. Sebutkan judul buku persis seperti di katalog agar kartu buku interaktif ikut muncul otomatis.`
+  );
+}
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
+export function buildLibrarianSystemPrompt(snapshot, role, activeBook, activeChapter) {
+  const roleGuide =
+    role === 'guru'
+      ? 'Pengguna adalah GURU (Guild Mentor). Bantu mencarikan buku referensi KBM atau paket buku dengan stok fisik cukup untuk satu kelas (sebutkan jumlah stok tersedia & lokasi rak), atau ide kegiatan literasi kelas.'
+      : role === 'siswa'
+        ? 'Pengguna adalah SISWA (Apprentice Scholar). Jadilah pustakawan digital yang ramah, seru diajak ngobrol, membantu cek ketersediaan buku di rak, menyarankan bacaan digital bila stok fisik habis, memberi rekomendasi sesuai minat/tugas, dan menyemangati quest literasi.'
+        : 'Pengguna adalah TAMU (Pengunjung Umum belum login). Sambut hangat, jelaskan jam operasional (Senin-Jumat 07.00-15.30 WIB, Sabtu 07.30-12.00 WIB, E-Grimoire 24 jam), panduan meminjam (harus login sebagai Siswa/Guru untuk pinjam fisik), serta bantu jelajahi katalog & cuplikan digital.';
 
-  const contents = [];
-  for (const msg of history.slice(-6)) {
-    if (!msg?.content) continue;
-    contents.push({
-      role: msg.role === 'user' ? 'user' : 'model',
-      parts: [{ text: String(msg.content).slice(0, 1800) }]
-    });
-  }
-  contents.push({
-    role: 'user',
-    parts: [{ text: prompt }]
-  });
+  const readerAddon = activeBook
+    ? `\nKONTEKS E-GRIMOIRE READER AKTIF: Pengguna sedang membaca "${activeBook.title}" karya ${
+        activeBook.author || '-'
+      } (Bab aktif: "${activeChapter?.title || 'Bab I'}"). Gunakan isi digitalPages pada JSON untuk menjawab pertanyaan, merangkum bab, menjelaskan istilah sulit dengan analogi mudah, atau membuat kuis pemahaman singkat interaktif.`
+    : '';
 
-  const payload = {
-    systemInstruction: {
-      parts: [{ text: systemInstruction }]
-    },
-    contents,
-    generationConfig: {
-      temperature,
-      maxOutputTokens: 1024,
-      ...(responseMimeType ? { responseMimeType } : {})
-    }
-  };
-
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 18000) : null;
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      ...(controller ? { signal: controller.signal } : {})
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`GEMINI_HTTP_${res.status}: ${errText.slice(0, 160)}`);
-    }
-
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map((p) => p.text || '').join('').trim();
-    if (!text) throw new Error('GEMINI_EMPTY_RESPONSE');
-    return text;
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-  }
+  return (
+    `Kamu adalah "The Astral Librarian", chatbot AI layanan perpustakaan di "${snapshot.libraryName}" (${snapshot.schoolName}).\n` +
+    `${roleGuide}${readerAddon}\n` +
+    `Gaya komunikasi: ramah, alami seperti pustakawan sungguhan yang enak diajak berdiskusi dua arah (bukan jawaban robot kaku), tetap ringkas & terstruktur dalam Bahasa Indonesia.\n` +
+    `Aturan penting:\n` +
+    `1. Jika ditanya ketersediaan buku, selalu cek JSON books, sebutkan jumlah availableStock, lokasi rak (shelf), dan jika stok fisik 0 tawarkan untuk membaca versi digital / E-Grimoire.\n` +
+    `2. Gunakan judul persis yang ada di JSON books saat merekomendasikan koleksi agar kartu buku interaktif bisa langsung diklik pengguna.\n` +
+    `3. Jika pengguna menyapa atau mengobrol santai, balas dengan hangat lalu tawarkan bantuan spesifik yang relevan dengan perannya.`
+  );
 }
 
 // ============================================================================
@@ -592,6 +776,45 @@ export function runLocalArchivistOracle(message, context = {}) {
   const pendingLoans = loans.filter((l) => l.status === 'pending');
   const activeLoans = loans.filter((l) => l.status === 'approved' || l.status === 'active');
   const overdueLoans = loans.filter((l) => l.status === 'overdue');
+
+  // Conversational greeting for Admin
+  if (/^(halo|hai|hi|hello|pagi|siang|sore|malam|tes|test|assalamualaikum)\b/.test(norm) && norm.split(' ').length <= 4) {
+    return {
+      text:
+        `Halo, Grand Archivist! 👑 Saya siap membantu manajemen perpustakaan hari ini.\n\n` +
+        `Sekilas kondisi saat ini: **${books.length} judul koleksi**, **${pendingLoans.length} antrean pending**, **${zeroPhysical.length + lowStock.length} buku perlu perhatian stok**, dan **${overdueLoans.length} pinjaman terlambat**.\n\n` +
+        `Mau kita mulai dengan mengecek **antrean persetujuan**, **audit stok habis/menipis**, **daftar peminjam terlambat**, atau **strategi pengadaan buku baru**?`,
+      recommendedBooks: [],
+      mode: 'local'
+    };
+  }
+
+  // Overdue / Fines / WhatsApp Reminder Check
+  if (norm.includes('terlambat') || norm.includes('telat') || norm.includes('denda') || norm.includes('overdue') || norm.includes('whatsapp') || norm.includes('wa')) {
+    if (overdueLoans.length === 0) {
+      return {
+        text:
+          `✅ **Status Keterlambatan & Denda — Aman!**\n\n` +
+          `Tidak ada peminjaman berstatus **terlambat (overdue)** saat ini dari **${activeLoans.length} pinjaman aktif**.\n` +
+          `Anda tetap bisa memantau pinjaman yang mendekati jatuh tempo di menu **Sirkulasi Pinjaman Aktif** untuk mengirim pengingat WhatsApp proaktif.`,
+        recommendedBooks: [],
+        mode: 'local'
+      };
+    }
+
+    const lines = [
+      `⚠️ **Laporan Peminjaman Terlambat & Denda (${overdueLoans.length} Transaksi)**`,
+      ''
+    ];
+    overdueLoans.slice(0, 6).forEach((l, i) => {
+      const fine = Number(l.fineAmount || l.denda_nominal || 0);
+      lines.push(
+        `${i + 1}. **${l.borrowerName || l.requesterName}** — *"${l.bookTitle || 'Buku'}"* • Denda: **Rp ${fine.toLocaleString('id-ID')}**`
+      );
+    });
+    lines.push('', '💡 *Rekomendasi Aksi:* Buka menu **Sirkulasi Pinjaman Aktif** lalu klik **Kirim Pengingat WA** pada transaksi di atas.');
+    return { text: lines.join('\n'), recommendedBooks: [], mode: 'local' };
+  }
 
   // 1) Pending Loan Approval Assistant
   if (
@@ -822,7 +1045,7 @@ export function runLocalArchivistOracle(message, context = {}) {
       `• **Perhatian Stok:** ${zeroPhysical.length} habis • ${lowStock.length} menipis (≤ 2 eks.)\n` +
       `• **Sirkulasi:** ${pendingLoans.length} menunggu persetujuan • ${activeLoans.length} aktif • ${overdueLoans.length} terlambat\n` +
       `• **Anggota Terdaftar:** ${members.length} akun siswa & guru\n\n` +
-      `Tanyakan detail audit stok, ringkasan antrean pending, atau rekomendasi pengadaan buku baru bulan ini kapan saja!`,
+      `Tanyakan detail audit stok, ringkasan antrean pending, keterlambatan/denda, atau rekomendasi pengadaan buku baru bulan ini kapan saja!`,
     recommendedBooks: [...zeroPhysical, ...lowStock, ...topBorrowed.map((x) => x.book)]
       .filter((b, i, a) => b && a.findIndex((x) => x.id === b.id) === i)
       .slice(0, 3)
@@ -836,9 +1059,10 @@ export function runLocalArchivistOracle(message, context = {}) {
 // ============================================================================
 function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digitalPages = [] }) {
   const norm = normalizeText(message);
-  const pages = Array.isArray(digitalPages) && digitalPages.length > 0
-    ? digitalPages
-    : getBookDigitalPages(activeBook);
+  const pages =
+    Array.isArray(digitalPages) && digitalPages.length > 0
+      ? digitalPages
+      : getBookDigitalPages(activeBook);
   const chapter = activeChapter || pages[0] || {
     chapterNumber: 1,
     title: `Bab I: ${activeBook?.title || 'Naskah Digital'}`,
@@ -856,7 +1080,6 @@ function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digita
     .map((s) => s.trim())
     .filter((s) => s.length > 20);
 
-  // 1) Comprehension Quiz Generator
   if (
     norm.includes('kuis') ||
     norm.includes('soal') ||
@@ -870,8 +1093,7 @@ function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digita
       activeBook?.synopsis ||
       'Konsep utama yang disampaikan penulis dalam bab ini.';
     const keySentence3 =
-      sentences[sentences.length - 1] ||
-      'Refleksi atau hikmah penutup dari bacaan.';
+      sentences[sentences.length - 1] || 'Refleksi atau hikmah penutup dari bacaan.';
 
     const quizText =
       `🧠 **Kuis Pemahaman Singkat — ${activeBook?.title}**\n` +
@@ -900,7 +1122,6 @@ function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digita
     };
   }
 
-  // 2) Explain Difficult Terms / Concepts
   if (
     norm.includes('istilah') ||
     norm.includes('arti') ||
@@ -915,10 +1136,7 @@ function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digita
     ).slice(0, 4);
 
     if (matchedGlossary.length > 0) {
-      const lines = [
-        `✨ **Glosarium & Penjelasan Istilah — ${chapter.title}**`,
-        ''
-      ];
+      const lines = [`✨ **Glosarium & Penjelasan Istilah — ${chapter.title}**`, ''];
       matchedGlossary.forEach((item, idx) => {
         lines.push(`**${idx + 1}. ${item.term}**`);
         lines.push(`${item.meaning}\n`);
@@ -926,14 +1144,9 @@ function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digita
       lines.push(
         `💬 *Masih ada kata tertentu di bab ini yang bikin bingung? Ketik saja kata tersebut di sini!*`
       );
-      return {
-        text: lines.join('\n'),
-        recommendedBooks: [],
-        mode: 'local'
-      };
+      return { text: lines.join('\n'), recommendedBooks: [], mode: 'local' };
     }
 
-    // Dynamic highlight of key capitalized/domain words from the chapter
     const interestingWords = Array.from(
       new Set(
         (chapterText.match(/\b[A-Z][a-zA-Z-]{4,}\b/g) || []).filter(
@@ -960,16 +1173,18 @@ function runLocalEGrimoireCompanion(message, { activeBook, activeChapter, digita
     };
   }
 
-  // 3) Chapter / Book Summary (Default for "ringkas", "rangkum", "inti", or general reader question)
   const summaryPoints = paragraphs.slice(0, 3).map((p, idx) => {
     const firstSentence = p.split(/(?<=[.!?])\s+/)[0] || p;
     return `${idx + 1}. ${firstSentence.slice(0, 190)}${firstSentence.length > 190 ? '…' : ''}`;
   });
 
-  // If user asked a specific keyword question inside the chapter, try to match paragraph
   const queryTokens = norm
     .split(' ')
-    .filter((w) => w.length >= 4 && !['ringkas', 'rangkum', 'bab', 'buku', 'tentang', 'siapa', 'bagaimana'].includes(w));
+    .filter(
+      (w) =>
+        w.length >= 4 &&
+        !['ringkas', 'rangkum', 'bab', 'buku', 'tentang', 'siapa', 'bagaimana'].includes(w)
+    );
   const relevantPara =
     queryTokens.length > 0
       ? paragraphs.find((p) => queryTokens.some((tok) => normalizeText(p).includes(tok)))
@@ -1017,7 +1232,6 @@ export function runLocalAstralLibrarian(message, context = {}) {
     schoolSettings = null
   } = context;
 
-  // If opened from inside E-Grimoire Reader with an active book, prioritize Reader Companion!
   if (activeBook) {
     return runLocalEGrimoireCompanion(message, {
       activeBook,
@@ -1029,6 +1243,22 @@ export function runLocalAstralLibrarian(message, context = {}) {
   const norm = normalizeText(message);
   const schoolName = schoolSettings?.nama_sekolah || 'Perpustakaan Sekolah';
   const libraryName = schoolSettings?.nama_perpustakaan || "The Grand Alchemist's Archive";
+
+  // Natural greeting
+  if (/^(halo|hai|hi|hello|pagi|siang|sore|malam|tes|test|assalamualaikum|siapa kamu)\b/.test(norm) && norm.split(' ').length <= 4) {
+    return {
+      text:
+        `Halo! ✨ Saya **The Astral Librarian**, asisten perpustakaan di **${libraryName}**.\n\n` +
+        `Saat ini tersedia **${books.length} koleksi buku & e-book** yang bisa saya bantu carikan untukmu.\n` +
+        (role === 'guru'
+          ? 'Mau saya carikan **paket buku berstok cukup untuk satu kelas** atau referensi mata pelajaran tertentu?'
+          : role === 'tamu'
+            ? 'Ingin tahu **cara meminjam buku**, **jam buka perpustakaan**, atau melihat **koleksi populer**?'
+            : 'Lagi cari judul buku tertentu, cek lokasi rak, atau butuh rekomendasi bacaan seru hari ini?'),
+      recommendedBooks: [],
+      mode: 'local'
+    };
+  }
 
   // 1) Guest / Operational Guide
   if (
@@ -1077,13 +1307,11 @@ export function runLocalAstralLibrarian(message, context = {}) {
     const minNeeded = minStockRequested >= 2 ? minStockRequested : 3;
     let candidates = books.filter((b) => getStockNumber(b, 'available') >= minNeeded);
 
-    // Apply subject/topic filter if mentioned
     const topicMatches = findMatchingBooks(message, candidates, 10);
     if (topicMatches.length > 0) {
       candidates = topicMatches;
     }
 
-    // Apply grade filter if explicitly mentioned and yields results
     if (gradeRequested) {
       const gradeMatches = candidates.filter(
         (b) => String(b.kelas || '') === gradeRequested || String(b.kelas || '') === 'Semua'
@@ -1136,7 +1364,7 @@ export function runLocalAstralLibrarian(message, context = {}) {
     };
   }
 
-  // 3) Digital-Ready Books Inquiry ("baca digital sekarang", "ebook", "pdf")
+  // 3) Digital-Ready Books Inquiry
   if (
     norm.includes('baca digital') ||
     norm.includes('e-book') ||
@@ -1157,7 +1385,7 @@ export function runLocalAstralLibrarian(message, context = {}) {
     };
   }
 
-  // 4) Specific Book Availability & Shelf Check (e.g., "Apakah buku Bumi masih ada di rak?")
+  // 4) Specific Book Availability & Shelf Check
   const specificMatches = findMatchingBooks(message, books, 4);
   const looksLikeSpecificLookup =
     specificMatches.length > 0 &&
@@ -1210,16 +1438,14 @@ export function runLocalAstralLibrarian(message, context = {}) {
     };
   }
 
-  // 5) Popular / Today's Recommendation (Role-tailored)
+  // 5) Popular / Today's Recommendation
   const borrowCounts = countBorrowsByBook(loans);
-  const ranked = [...books]
-    .sort((a, b) => {
-      const scoreA = (Number(a.rating) || 0) * 10 + (borrowCounts.get(a.id) || 0) * 3 + (a.pdfUrl ? 4 : 0);
-      const scoreB = (Number(b.rating) || 0) * 10 + (borrowCounts.get(b.id) || 0) * 3 + (b.pdfUrl ? 4 : 0);
-      return scoreB - scoreA;
-    });
+  const ranked = [...books].sort((a, b) => {
+    const scoreA = (Number(a.rating) || 0) * 10 + (borrowCounts.get(a.id) || 0) * 3 + (a.pdfUrl ? 4 : 0);
+    const scoreB = (Number(b.rating) || 0) * 10 + (borrowCounts.get(b.id) || 0) * 3 + (b.pdfUrl ? 4 : 0);
+    return scoreB - scoreA;
+  });
 
-  // If user asked for a specific topic in recommendation (e.g. "literasi sains & sejarah")
   const picks = specificMatches.length > 0 ? specificMatches : ranked.slice(0, 4);
 
   if (role === 'guru') {
@@ -1259,7 +1485,6 @@ export function runLocalAstralLibrarian(message, context = {}) {
     };
   }
 
-  // Siswa
   const activeQuest = (quests || []).find((q) => !q.claimed);
   return {
     text:
@@ -1284,6 +1509,43 @@ export function runLocalAstralLibrarian(message, context = {}) {
 }
 
 // ============================================================================
+// BACKEND RUNTIME PROXY HELPER (browser only)
+// ============================================================================
+async function callBackendAIChat({ assistantType, message, history, role, context }) {
+  if (!isBrowserRuntime()) return null;
+
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        assistantType,
+        message,
+        history: (history || []).slice(-10),
+        role,
+        activeBook: context?.activeBook ? toBookCard(context.activeBook) : null,
+        activeChapter: context?.activeChapter || null,
+        digitalPages: Array.isArray(context?.digitalPages)
+          ? context.digitalPages.slice(0, 6).map((p, i) => ({
+              chapterNumber: p.chapterNumber || i + 1,
+              title: p.title,
+              content: String(p.content || '').slice(0, 1500)
+            }))
+          : null,
+        quests: (context?.quests || []).slice(0, 6)
+      })
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data || null;
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
 // PUBLIC API 1: ASK ARCHIVIST'S ORACLE (ADMIN)
 // ============================================================================
 export async function askArchivistOracle({ message, history = [], context = {} }) {
@@ -1296,6 +1558,24 @@ export async function askArchivistOracle({ message, history = [], context = {} }
     };
   }
 
+  let fallbackReason = '';
+
+  // Path 1: Backend Runtime Proxy (/api/ai/chat) — reads GEMINI_API_KEY & VITE_GEMINI_API_KEY
+  const backendRes = await callBackendAIChat({
+    assistantType: 'oracle',
+    message: cleanMsg,
+    history,
+    role: 'admin',
+    context
+  });
+  if (backendRes?.mode === 'gemini' && backendRes?.text) {
+    return backendRes;
+  }
+  if (backendRes?.fallbackReason) {
+    fallbackReason = backendRes.fallbackReason;
+  }
+
+  // Path 2: Direct Gemini API via client VITE_GEMINI_API_KEY (fallback if backend had no key)
   const snapshot = buildLibraryContextSnapshot({
     ...context,
     userRole: 'admin',
@@ -1304,34 +1584,38 @@ export async function askArchivistOracle({ message, history = [], context = {} }
 
   if (getGeminiApiKey()) {
     try {
-      const systemInstruction =
-        `Kamu adalah "The Archivist's Oracle", AI Spesialis Manajemen Perpustakaan untuk Admin di "${snapshot.libraryName}" (${snapshot.schoolName}). ` +
-        `Jawab dalam Bahasa Indonesia yang rapi, profesional, ringkas, dengan nuansa hangat pustakawan modern-alkemis. ` +
-        `Gunakan HANYA data nyata perpustakaan yang disediakan di konteks JSON (jangan mengarang judul buku atau angka fiktif). ` +
-        `Fokus pada: audit stok habis/menipis (<=2), prioritas persetujuan pinjaman pending (Guru/kelas vs Siswa), buku paling sering dipinjam, dan rekomendasi pengadaan buku.`;
-
+      const systemInstruction = buildOracleSystemPrompt(snapshot);
       const prompt =
         `DATA PERPUSTAKAAN TERKINI (JSON):\n${JSON.stringify(snapshot)}\n\n` +
         `PERTANYAAN ADMIN:\n${cleanMsg}`;
 
-      const text = await callGeminiAPI({ systemInstruction, prompt, history, temperature: 0.5 });
+      const { text, model } = await callGeminiAPI({
+        systemInstruction,
+        prompt,
+        rawUserMessage: cleanMsg,
+        history,
+        temperature: 0.55
+      });
       const mentioned = extractBooksMentionedInText(text, context.books || [], 4);
       const fallbackCards =
-        mentioned.length > 0
-          ? mentioned
-          : findMatchingBooks(cleanMsg, context.books || [], 3);
+        mentioned.length > 0 ? mentioned : findMatchingBooks(cleanMsg, context.books || [], 3);
 
       return {
         text,
         recommendedBooks: fallbackCards.map(toBookCard).filter(Boolean),
-        mode: 'gemini'
+        mode: 'gemini',
+        model
       };
-    } catch {
-      // Seamless smart fallback if Gemini fails or quota exceeded
+    } catch (err) {
+      fallbackReason = err?.code || err?.message || 'GEMINI_ERROR';
     }
+  } else if (!fallbackReason) {
+    fallbackReason = 'NO_API_KEY';
   }
 
-  return runLocalArchivistOracle(cleanMsg, context);
+  // Path 3: Local Library Engine Smart Fallback
+  const localRes = runLocalArchivistOracle(cleanMsg, context);
+  return { ...localRes, fallbackReason };
 }
 
 // ============================================================================
@@ -1348,6 +1632,24 @@ export async function askAstralLibrarian({ message, history = [], role = 'tamu',
   }
 
   const normalizedRole = role || 'tamu';
+  let fallbackReason = '';
+
+  // Path 1: Backend Runtime Proxy (/api/ai/chat)
+  const backendRes = await callBackendAIChat({
+    assistantType: 'librarian',
+    message: cleanMsg,
+    history,
+    role: normalizedRole,
+    context
+  });
+  if (backendRes?.mode === 'gemini' && backendRes?.text) {
+    return backendRes;
+  }
+  if (backendRes?.fallbackReason) {
+    fallbackReason = backendRes.fallbackReason;
+  }
+
+  // Path 2: Direct Gemini API via client VITE_GEMINI_API_KEY
   const snapshot = buildLibraryContextSnapshot({
     ...context,
     userRole: normalizedRole,
@@ -1356,30 +1658,23 @@ export async function askAstralLibrarian({ message, history = [], role = 'tamu',
 
   if (getGeminiApiKey()) {
     try {
-      const roleGuide =
-        normalizedRole === 'guru'
-          ? 'Pengguna adalah GURU. Bantu mencari buku dengan stok fisik cukup untuk satu kelas/tugas, sebutkan jumlah stok tersedia dan lokasi rak.'
-          : normalizedRole === 'siswa'
-            ? 'Pengguna adalah SISWA. Bantu pencarian buku, ketersediaan rak, baca digital, rekomendasi bacaan seru, dan selaraskan dengan quest literasi.'
-            : 'Pengguna adalah TAMU (Pengunjung Umum belum login). Ramah menjelaskan jam layanan, cara meminjam (harus login sebagai Siswa/Guru untuk pinjam fisik), koleksi populer, dan cuplikan baca digital.';
-
-      const readerAddon = context.activeBook
-        ? ` Pengguna saat ini sedang membuka buku "${context.activeBook.title}" di E-Grimoire Digital Reader (Bab aktif: "${
-            context.activeChapter?.title || 'Bab I'
-          }"). Gunakan teks bab pada digitalPages untuk membuat ringkasan, menjelaskan istilah sulit, atau membuat kuis pemahaman singkat.`
-        : '';
-
-      const systemInstruction =
-        `Kamu adalah "The Astral Librarian", AI Layanan Perpustakaan di "${snapshot.libraryName}" (${snapshot.schoolName}). ` +
-        `${roleGuide}${readerAddon} ` +
-        `Jawab dalam Bahasa Indonesia yang ramah, jelas, dan akurat berdasarkan data JSON perpustakaan. ` +
-        `Jika menyebut buku dari katalog, tulis judul persisnya dan informasikan lokasi rak serta stok fisiknya (atau tawarkan baca digital jika stok fisik 0).`;
-
+      const systemInstruction = buildLibrarianSystemPrompt(
+        snapshot,
+        normalizedRole,
+        context.activeBook,
+        context.activeChapter
+      );
       const prompt =
         `DATA PERPUSTAKAAN TERKINI (JSON):\n${JSON.stringify(snapshot)}\n\n` +
         `PERTANYAAN PENGGUNA (${normalizedRole.toUpperCase()}):\n${cleanMsg}`;
 
-      const text = await callGeminiAPI({ systemInstruction, prompt, history, temperature: 0.65 });
+      const { text, model } = await callGeminiAPI({
+        systemInstruction,
+        prompt,
+        rawUserMessage: cleanMsg,
+        history,
+        temperature: 0.7
+      });
       const mentioned = extractBooksMentionedInText(text, context.books || [], 4);
       const fallbackCards =
         mentioned.length > 0
@@ -1391,19 +1686,23 @@ export async function askAstralLibrarian({ message, history = [], role = 'tamu',
       return {
         text,
         recommendedBooks: fallbackCards.map(toBookCard).filter(Boolean),
-        mode: 'gemini'
+        mode: 'gemini',
+        model
       };
-    } catch {
-      // Seamless smart fallback
+    } catch (err) {
+      fallbackReason = err?.code || err?.message || 'GEMINI_ERROR';
     }
+  } else if (!fallbackReason) {
+    fallbackReason = 'NO_API_KEY';
   }
 
-  return runLocalAstralLibrarian(cleanMsg, { ...context, role: normalizedRole });
+  // Path 3: Local Library Engine Smart Fallback
+  const localRes = runLocalAstralLibrarian(cleanMsg, { ...context, role: normalizedRole });
+  return { ...localRes, fallbackReason };
 }
 
 // ============================================================================
 // PUBLIC API 3: MAGIC BOOK AUTO-GENERATOR (ADMIN ADD BOOK FORM)
-// Auto-fills fantasy subtitle, synopsis, category, and alchemy ingredients!
 // ============================================================================
 export function generateLocalBookDetails({
   title = '',
@@ -1503,6 +1802,27 @@ export async function generateBookDetailsWithAI({
     throw new Error('Masukkan judul buku terlebih dahulu sebelum menjalankan Generate Detail via AI.');
   }
 
+  // Path 1: Backend Runtime Proxy (/api/ai/generate-book)
+  if (isBrowserRuntime()) {
+    try {
+      const res = await fetch('/api/ai/generate-book', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ title: cleanTitle, author, jenjang, kelas, jenisBuku })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.mode === 'gemini' && data?.subtitle) {
+          return data;
+        }
+      }
+    } catch {
+      // Fall through to client Gemini or local fallback
+    }
+  }
+
+  // Path 2: Direct Gemini API
   if (getGeminiApiKey()) {
     try {
       const systemInstruction =
@@ -1519,25 +1839,26 @@ export async function generateBookDetailsWithAI({
         author ? `, penulis "${author}"` : ''
       }, jenjang ${jenjang} kelas ${kelas}, jenis "${jenisBuku}".`;
 
-      const raw = await callGeminiAPI({
+      const { text: raw } = await callGeminiAPI({
         systemInstruction,
         prompt,
+        rawUserMessage: prompt,
         temperature: 0.7,
-        responseMimeType: 'application/json'
+        responseMimeType: 'application/json',
+        maxOutputTokens: 512
       });
 
       const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
       const parsed = JSON.parse(cleaned);
 
+      const fallback = generateLocalBookDetails({ title: cleanTitle, author, jenjang, kelas, jenisBuku });
       const category = VALID_BOOK_CATEGORIES.includes(parsed.category)
         ? parsed.category
-        : generateLocalBookDetails({ title: cleanTitle }).category;
+        : fallback.category;
 
       const ingredients = Array.isArray(parsed.ingredients)
         ? parsed.ingredients.filter((id) => VALID_INGREDIENT_IDS.includes(id)).slice(0, 3)
         : [];
-
-      const fallback = generateLocalBookDetails({ title: cleanTitle, author, jenjang, kelas, jenisBuku });
 
       return {
         subtitle: String(parsed.subtitle || fallback.subtitle).trim(),

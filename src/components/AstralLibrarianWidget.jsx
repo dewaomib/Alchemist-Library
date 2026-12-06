@@ -10,7 +10,7 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import { askAstralLibrarian, getAIStatus } from '../lib/libraryAI';
+import { askAstralLibrarian, fetchAIStatus, getAIStatus } from '../lib/libraryAI';
 import {
   AIBookCard,
   AIFormattedText,
@@ -85,6 +85,7 @@ export default function AstralLibrarianWidget({
   const effectiveRole = role === 'guru' || role === 'siswa' ? role : 'tamu';
   const initialStatus = getAIStatus();
   const [activeMode, setActiveMode] = useState(initialStatus.mode);
+  const [fallbackReason, setFallbackReason] = useState('');
   const [input, setInput] = useState('');
   const [isBrewing, setIsBrewing] = useState(false);
   const [messages, setMessages] = useState(() => [
@@ -143,6 +144,18 @@ export default function AstralLibrarianWidget({
   }, [messages, isBrewing, isOpen]);
 
   useEffect(() => {
+    let cancelled = false;
+    fetchAIStatus().then((status) => {
+      if (!cancelled && status?.mode) {
+        setActiveMode(status.mode);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 160);
     }
@@ -157,15 +170,15 @@ export default function AstralLibrarianWidget({
       role: 'user',
       content: clean
     };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const priorHistory = messages.map((m) => ({ role: m.role, content: m.content }));
+    setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setIsBrewing(true);
 
     try {
       const response = await askAstralLibrarian({
         message: clean,
-        history: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+        history: priorHistory,
         role: effectiveRole,
         context: {
           books,
@@ -179,6 +192,7 @@ export default function AstralLibrarianWidget({
       });
 
       setActiveMode(response.mode || initialStatus.mode);
+      setFallbackReason(response.mode === 'gemini' ? '' : response.fallbackReason || '');
       setMessages((prev) => [
         ...prev,
         {
@@ -305,7 +319,7 @@ export default function AstralLibrarianWidget({
                   <h3 className="font-cinzel font-bold text-sm text-[#F4E8C1] truncate">
                     The Astral Librarian
                   </h3>
-                  <AIStatusBadge mode={activeMode} compact />
+                  <AIStatusBadge mode={activeMode} fallbackReason={fallbackReason} compact />
                 </div>
                 <p className="text-[10px] text-[#A89F91] flex items-center gap-1 truncate">
                   <RoleIcon className="w-3 h-3 text-[#D4AF37] shrink-0" />
